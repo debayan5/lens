@@ -18,18 +18,18 @@
       "tintColor": "FFCC00",
       "beta": false,
       "screenshotURLs": [],
-      "version": "1.7.1",
+      "version": "1.7.4",
       "versionDate": "2026-11-28",
-      "versionDescription": "- Fixed: the camera-switch flip now stays inside the viewfinder frame. It no longer spills over the top bar and the controls below.\n- Reverted: the camera-switch button no longer spins.\n- Fixed: Portrait now saves only the blurred photo instead of two. If no depth data is available, it saves one normal photo and says so.",
-      "size": 703758,
-      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.7.1/Lens.ipa",
+      "versionDescription": "- New app icon: Stealth yellow, a light silver background with a metal ring, graphite glass lens and a yellow core.\n- The icon is drawn by the build again (make_icon.swift), so lens-icon.png is no longer used.",
+      "size": 632753,
+      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.7.4/Lens.ipa",
       "versions": [
         {
-          "version": "1.7.1",
+          "version": "1.7.4",
           "date": "2026-11-28",
-          "size": 703758,
-          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.7.1/Lens.ipa",
-          "localizedDescription": "- Fixed: the camera-switch flip now stays inside the viewfinder frame. It no longer spills over the top bar and the controls below.\n- Reverted: the camera-switch button no longer spins.\n- Fixed: Portrait now saves only the blurred photo instead of two. If no depth data is available, it saves one normal photo and says so.",
+          "size": 632753,
+          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.7.4/Lens.ipa",
+          "localizedDescription": "- New app icon: Stealth yellow, a light silver background with a metal ring, graphite glass lens and a yellow core.\n- The icon is drawn by the build again (make_icon.swift), so lens-icon.png is no longer used.",
           "minOSVersion": "16.0"
         }
       ]
