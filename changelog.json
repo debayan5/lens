@@ -2,6 +2,14 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.7.4",
+      "date": "2026-11-28",
+      "changes": [
+        "New app icon: Stealth yellow, a light silver background with a metal ring, graphite glass lens and a yellow core.",
+        "The icon is drawn by the build again (make_icon.swift), so lens-icon.png is no longer used."
+      ]
+    },
+    {
       "version": "1.7.1",
       "date": "2026-11-28",
       "changes": [
