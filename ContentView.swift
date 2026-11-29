@@ -108,6 +108,14 @@ struct ContentView: View {
             VStack {
                 if !m.toast.isEmpty { badge(m.toast).padding(.top, 10) }
                 if m.showZoom { badge(String(format: "%.1f×", m.displayZoom)).padding(.top, 10) }
+                if (m.displayZoom >= 3 || m.aiStatus.contains("ownload")) && !m.aiStatus.isEmpty {
+                    Text(m.aiStatus)
+                        .font(.system(size: 10, weight: .semibold))
+                        .multilineTextAlignment(.center).lineLimit(3)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.horizontal, 12).padding(.top, 6)
+                }
                 Spacer()
                 if m.busy && m.mode == .night { badge("Hold still…").padding(.bottom, 8) }
                 if m.waiting { badge("Hold steady… tap to cancel").padding(.bottom, 8) }

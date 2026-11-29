@@ -2,6 +2,14 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.8.1",
+      "date": "2026-11-29",
+      "changes": [
+        "AI zoom status line: from 3x up (and while the model downloads) a small note at the top of the viewfinder says whether the AI model is downloading, ready, or why it was not used on the last photo.",
+        "The AI model check and download now report errors and progress instead of failing silently."
+      ]
+    },
+    {
       "version": "1.8.0",
       "date": "2026-11-28",
       "changes": [

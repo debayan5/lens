@@ -71,6 +71,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var zoomTotal = 1.0
     private var zoomSoft: CGFloat = 1
     private let maxDisplayZoom = 30.0
+    @Published var aiStatus = ""
+    private var aiReason = ""
+    private var aiDownloadError = ""
     private var volObs: NSKeyValueObservation?
     private var lastButton = Date.distantPast
     private var blurFactor = 0.017
@@ -944,19 +947,31 @@ extension CameraModel {
     fileprivate func reconstruct(_ img: CIImage, total: Double) async -> CIImage {
         let realW = 4032.0 / max(total, 1)            // how much true detail this crop holds
         var result: CIImage?
+        aiReason = ""
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), VTSuperResolutionScalerConfiguration.isSupported {
-            let ks = VTSuperResolutionScalerConfiguration.supportedScaleFactors
-            let want = realW > 1008 ? 2 : 4
-            let k = ks.contains(want) ? want : (ks.filter { $0 >= 2 && $0 <= want }.max() ?? 0)
-            if k >= 2 {
-                let lin = k == 4 ? min(max(realW * 2, 224), 1008) : min(max(realW * 1.5, 224), 2016)
-                result = await aiUpscale(resize(img, longSide: CGFloat(lin)), factor: k)
+        if #available(iOS 26.0, *) {
+            if !VTSuperResolutionScalerConfiguration.isSupported {
+                aiReason = "Apple's super-resolution is not supported on this iPhone"
+            } else {
+                let ks = VTSuperResolutionScalerConfiguration.supportedScaleFactors
+                let want = realW > 1008 ? 2 : 4
+                let k = ks.contains(want) ? want : (ks.filter { $0 >= 2 && $0 <= want }.max() ?? 0)
+                if k >= 2 {
+                    let lin = k == 4 ? min(max(realW * 2, 224), 1008) : min(max(realW * 1.5, 224), 2016)
+                    result = await aiUpscale(resize(img, longSide: CGFloat(lin)), factor: k)
+                } else {
+                    aiReason = "no usable scale factor (\(ks))"
+                }
             }
+        } else {
+            aiReason = "needs iOS 26 or later"
         }
+        #else
+        aiReason = "this build has no iOS 26 SDK"
         #endif
         let usedAI = result != nil
-        if !usedAI { DispatchQueue.main.async { self.note("AI zoom not ready, used standard upscaling") } }
+        let why = aiReason
+        DispatchQueue.main.async { self.aiStatus = usedAI ? "AI zoom: used on the last photo" : "AI zoom not used: \(why)" }
         var out = resize(result ?? img, longSide: 4032)
         let us = CIFilter.unsharpMask()
         us.inputImage = out; us.radius = usedAI ? 1.5 : 2.5; us.intensity = usedAI ? 0.35 : 0.9
@@ -966,7 +981,9 @@ extension CameraModel {
 
     fileprivate func prepareAI() {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) { prepareAIModel() }
+        if #available(iOS 26.0, *) { prepareAIModel() } else { aiStatus = "AI zoom: needs iOS 26 or later" }
+        #else
+        aiStatus = "AI zoom: this build has no iOS 26 SDK"
         #endif
     }
 }
@@ -975,18 +992,25 @@ extension CameraModel {
 extension CameraModel {
     @available(iOS 26.0, *)
     fileprivate func aiUpscale(_ img: CIImage, factor: Int) async -> CIImage? {
+        func giveUp(_ why: String) -> CIImage? { aiReason = why; return nil }
         let w = Int(img.extent.width.rounded()), h = Int(img.extent.height.rounded())
         guard w >= 32, h >= 32,
               let inType = VTSuperResolutionScalerConfiguration.InputType(rawValue: 2),
               let quality = VTSuperResolutionScalerConfiguration.QualityPrioritization(rawValue: 1),
-              let rev = VTSuperResolutionScalerConfiguration.Revision(rawValue: 1) else { return nil }
+              let rev = VTSuperResolutionScalerConfiguration.Revision(rawValue: 1) else { return giveUp("could not set up (\(w)x\(h))") }
         let made: VTSuperResolutionScalerConfiguration? = VTSuperResolutionScalerConfiguration(
             frameWidth: w, frameHeight: h, scaleFactor: factor, inputType: inType,
             usePrecomputedFlow: false, qualityPrioritization: quality, revision: rev)
-        guard let cfg = made else { return nil }
-        let status = String(describing: cfg.configurationModelStatus).lowercased()
-        if status.contains("required") { cfg.downloadConfigurationModel { _ in }; return nil }
-        if status.contains("downloading") { return nil }
+        guard let cfg = made else { return giveUp("Apple refused \(w)x\(h) at \(factor)x") }
+        let raw = String(describing: cfg.configurationModelStatus)
+        let status = raw.lowercased()
+        if status.contains("required") {
+            cfg.downloadConfigurationModel { _ in }
+            return giveUp("model not downloaded yet (\(raw)), download started")
+        }
+        if status.contains("downloading") {
+            return giveUp("model downloading \(Int(cfg.configurationModelPercentageAvailable * 100))%")
+        }
 
         let fmt = cfg.supportedPixelFormats.contains(kCVPixelFormatType_32BGRA)
             ? kCVPixelFormatType_32BGRA : (cfg.supportedPixelFormats.first ?? kCVPixelFormatType_32BGRA)
@@ -996,17 +1020,17 @@ extension CameraModel {
         var inBuf: CVPixelBuffer?, outBuf: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, w, h, fmt, attrs as CFDictionary, &inBuf)
         CVPixelBufferCreate(kCFAllocatorDefault, w * factor, h * factor, fmt, attrs as CFDictionary, &outBuf)
-        guard let ib = inBuf, let ob = outBuf else { return nil }
+        guard let ib = inBuf, let ob = outBuf else { return giveUp("could not allocate buffers") }
         ctx.render(img, to: ib)
 
         let srcF: VTFrameProcessorFrame? = VTFrameProcessorFrame(buffer: ib, presentationTimeStamp: .zero)
         let dstF: VTFrameProcessorFrame? = VTFrameProcessorFrame(buffer: ob, presentationTimeStamp: .zero)
         guard let src = srcF, let dst = dstF,
-              let mode = VTSuperResolutionScalerParameters.SubmissionMode(rawValue: 1) else { return nil }
+              let mode = VTSuperResolutionScalerParameters.SubmissionMode(rawValue: 1) else { return giveUp("could not make frames") }
         let pr: VTSuperResolutionScalerParameters? = VTSuperResolutionScalerParameters(
             sourceFrame: src, previousFrame: nil, previousOutputFrame: nil, opticalFlow: nil,
             submissionMode: mode, destinationFrame: dst)
-        guard let params = pr else { return nil }
+        guard let params = pr else { return giveUp("could not make parameters") }
 
         let p = VTFrameProcessor()
         do {
@@ -1015,27 +1039,55 @@ extension CameraModel {
             p.endSession()
         } catch {
             p.endSession()
-            return nil
+            return giveUp("processing error: \(error.localizedDescription)")
         }
         return CIImage(cvPixelBuffer: ob)
     }
 
-    // Ask the system to fetch the AI model in the background so it is ready before the first zoom photo
+    // Ask the system to fetch the AI model in the background, and keep the status line up to date
     @available(iOS 26.0, *)
     fileprivate func prepareAIModel() {
-        guard VTSuperResolutionScalerConfiguration.isSupported,
-              let inType = VTSuperResolutionScalerConfiguration.InputType(rawValue: 2),
+        guard VTSuperResolutionScalerConfiguration.isSupported else {
+            aiStatus = "AI zoom: not supported on this iPhone"
+            return
+        }
+        guard let inType = VTSuperResolutionScalerConfiguration.InputType(rawValue: 2),
               let quality = VTSuperResolutionScalerConfiguration.QualityPrioritization(rawValue: 1),
-              let rev = VTSuperResolutionScalerConfiguration.Revision(rawValue: 1) else { return }
-        for k in [2, 4] where VTSuperResolutionScalerConfiguration.supportedScaleFactors.contains(k) {
+              let rev = VTSuperResolutionScalerConfiguration.Revision(rawValue: 1) else {
+            aiStatus = "AI zoom: could not read Apple's settings"
+            return
+        }
+        let ks = VTSuperResolutionScalerConfiguration.supportedScaleFactors
+        var configs: [VTSuperResolutionScalerConfiguration] = []
+        for k in [2, 4] where ks.contains(k) {
             let made: VTSuperResolutionScalerConfiguration? = VTSuperResolutionScalerConfiguration(
                 frameWidth: 512, frameHeight: 384, scaleFactor: k, inputType: inType,
                 usePrecomputedFlow: false, qualityPrioritization: quality, revision: rev)
-            if let c = made, String(describing: c.configurationModelStatus).lowercased().contains("required") {
-                DispatchQueue.main.async { self.note("Downloading AI zoom model") }
-                c.downloadConfigurationModel { _ in }
+            if let c = made { configs.append(c) }
+        }
+        guard !configs.isEmpty else {
+            aiStatus = "AI zoom: no usable scale factor \(ks)"
+            return
+        }
+        aiDownloadError = ""
+        for c in configs where String(describing: c.configurationModelStatus).lowercased().contains("required") {
+            c.downloadConfigurationModel { err in
+                if let err = err { DispatchQueue.main.async { self.aiDownloadError = err.localizedDescription } }
             }
         }
+        pollAI(configs, tries: 0)
+    }
+
+    @available(iOS 26.0, *)
+    fileprivate func pollAI(_ configs: [VTSuperResolutionScalerConfiguration], tries: Int) {
+        if !aiDownloadError.isEmpty { aiStatus = "AI zoom: download failed: \(aiDownloadError)"; return }
+        let descs = configs.map { String(describing: $0.configurationModelStatus) }
+        let waiting = descs.contains { let l = $0.lowercased(); return l.contains("required") || l.contains("downloading") }
+        if !waiting { aiStatus = "AI zoom: model ready (\(descs.joined(separator: ", ")))"; return }
+        let pct = Int((configs.map { $0.configurationModelPercentageAvailable }.min() ?? 0) * 100)
+        aiStatus = "AI zoom: downloading model \(pct)% (\(descs.joined(separator: ", ")))"
+        guard tries < 150 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.pollAI(configs, tries: tries + 1) }
     }
 }
 #endif
