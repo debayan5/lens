@@ -5,6 +5,7 @@ import CoreImage.CIFilterBuiltins
 import Vision
 import UIKit
 import CoreMotion
+import VideoToolbox
 
 enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT" }
 
