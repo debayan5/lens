@@ -2,6 +2,23 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.9.0",
+      "date": "2026-11-29",
+      "changes": [
+        "AI zoom now uses Real-ESRGAN x4plus after the burst merge: the merged crop is upscaled 4x in tiles (and a second time when the crop is small), then resized to 12 MP.",
+        "The model is downloaded and bundled when the app is built (about 31 MB), so the app is larger. If it is missing or fails, Lens falls back to Apple's super-resolution model, then to standard upscaling.",
+        "The burst is unchanged: a steady wait, 6 to 12 frames, sharp-frame weighting, alignment and merge, starting at 5x."
+      ]
+    },
+    {
+      "version": "1.8.2",
+      "date": "2026-11-29",
+      "changes": [
+        "Super zoom (steady burst, merge and AI reconstruction) now starts at 5x instead of 3x. Below 5x you get a normal single photo.",
+        "The AI zoom status line is hidden."
+      ]
+    },
+    {
       "version": "1.8.1",
       "date": "2026-11-29",
       "changes": [

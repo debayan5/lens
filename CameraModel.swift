@@ -6,6 +6,7 @@ import Vision
 import UIKit
 import CoreMotion
 import VideoToolbox
+import CoreML
 
 enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT" }
 
@@ -74,6 +75,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var aiStatus = ""
     private var aiReason = ""
     private var aiDownloadError = ""
+    private var esrgan: MLModel?
+    private var esrganTried = false
+    private var esrganWhy = ""
     private var volObs: NSKeyValueObservation?
     private var lastButton = Date.distantPast
     private var blurFactor = 0.017
@@ -425,7 +429,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         if timer > 0 { startCountdown { self.captureNow() } } else { captureNow() }
     }
 
-    private var needsSuperZoom: Bool { mode == .photo && !rawMode && displayZoom >= 3.0 }
+    private var needsSuperZoom: Bool { mode == .photo && !rawMode && displayZoom >= 5.0 }
 
     private func captureNow() {
         if steady || needsSuperZoom { waitSteady { self.performCapture() } } else { performCapture() }
@@ -948,6 +952,9 @@ extension CameraModel {
         let realW = 4032.0 / max(total, 1)            // how much true detail this crop holds
         var result: CIImage?
         aiReason = ""
+        esrganWhy = ""
+        result = esrganReconstruct(img, realW: realW)      // Real-ESRGAN first
+        if result == nil {                                   // Apple's model as the backup
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             if !VTSuperResolutionScalerConfiguration.isSupported {
@@ -969,8 +976,9 @@ extension CameraModel {
         #else
         aiReason = "this build has no iOS 26 SDK"
         #endif
+        }
         let usedAI = result != nil
-        let why = aiReason
+        let why = esrganWhy.isEmpty ? aiReason : "Real-ESRGAN: \(esrganWhy); Apple: \(aiReason)"
         DispatchQueue.main.async { self.aiStatus = usedAI ? "AI zoom: used on the last photo" : "AI zoom not used: \(why)" }
         var out = resize(result ?? img, longSide: 4032)
         let us = CIFilter.unsharpMask()
@@ -1091,3 +1099,93 @@ extension CameraModel {
     }
 }
 #endif
+
+// MARK: Real-ESRGAN x4plus (Core ML, bundled at build time)
+
+extension CameraModel {
+    fileprivate func loadESRGAN() -> MLModel? {
+        if let m = esrgan { return m }
+        guard !esrganTried else { return nil }
+        esrganTried = true
+        guard let url = Bundle.main.url(forResource: "RealESRGAN_x4plus", withExtension: "mlmodelc") else {
+            esrganWhy = "model is not in this build"
+            return nil
+        }
+        let cfg = MLModelConfiguration()
+        cfg.computeUnits = .all
+        do { esrgan = try MLModel(contentsOf: url, configuration: cfg) }
+        catch { esrganWhy = "could not load: \(error.localizedDescription)" }
+        return esrgan
+    }
+
+    // Runs after the burst merge: 4x pass (and a second pass when the crop is small enough to afford it)
+    fileprivate func esrganReconstruct(_ img: CIImage, realW: Double) -> CIImage? {
+        guard let model = loadESRGAN() else { return nil }
+        let L = min(max(realW * 1.5, 256), 1008)
+        var cur = resize(img, longSide: CGFloat(L))
+        cur = cur.transformed(by: CGAffineTransform(translationX: -cur.extent.minX, y: -cur.extent.minY))
+        guard var out = esrganPass(cur, model: model, maxTiles: 12) else { return nil }
+        if max(out.extent.width, out.extent.height) < 3000,
+           let second = esrganPass(out, model: model, maxTiles: 6) { out = second }
+        return out
+    }
+
+    fileprivate func esrganPass(_ img: CIImage, model: MLModel, maxTiles: Int) -> CIImage? {
+        let md = model.modelDescription
+        guard let inName = md.inputDescriptionsByName.first(where: { $0.value.type == .image })?.key,
+              let outName = md.outputDescriptionsByName.first(where: { $0.value.type == .image })?.key,
+              let inC = md.inputDescriptionsByName[inName]?.imageConstraint,
+              let outC = md.outputDescriptionsByName[outName]?.imageConstraint,
+              inC.pixelsWide > 0, inC.pixelsHigh > 0 else { esrganWhy = "unexpected model format"; return nil }
+        let T = inC.pixelsWide, TH = inC.pixelsHigh
+        let S = max(outC.pixelsWide / T, 1)
+        let W = Int(img.extent.width.rounded()), H = Int(img.extent.height.rounded())
+        let m = 24                                     // overlap margin that is thrown away at tile seams
+
+        func starts(_ n: Int, _ t: Int) -> [Int] {
+            var s = [0]
+            while let last = s.last, last + t < n {
+                let next = min(last + t - 2 * m, n - t)
+                if next <= last { break }
+                s.append(next)
+            }
+            return s
+        }
+        let xs = starts(W, T), ys = starts(H, TH)
+        guard xs.count * ys.count <= maxTiles else { esrganWhy = "too many tiles"; return nil }
+
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? cs
+        let base = img.clampedToExtent()
+        let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
+        var result = CIImage.empty()
+        for ty in ys {
+            for tx in xs {
+                var inBuf: CVPixelBuffer?
+                CVPixelBufferCreate(kCFAllocatorDefault, T, TH, inC.pixelFormatType, attrs as CFDictionary, &inBuf)
+                guard let ib = inBuf else { esrganWhy = "could not allocate a tile"; return nil }
+                let rect = CGRect(x: tx, y: ty, width: T, height: TH)
+                ctx.render(base.cropped(to: rect), to: ib, bounds: rect, colorSpace: srgb)
+                do {
+                    let provider = try MLDictionaryFeatureProvider(dictionary: [inName: MLFeatureValue(pixelBuffer: ib)])
+                    let out = try model.prediction(from: provider)
+                    guard let ob = out.featureValue(for: outName)?.imageBufferValue else {
+                        esrganWhy = "model returned no image"; return nil
+                    }
+                    let x0 = tx == 0 ? 0 : tx + m, x1 = tx + T >= W ? W : tx + T - m
+                    let y0 = ty == 0 ? 0 : ty + m, y1 = ty + TH >= H ? H : ty + TH - m
+                    let tile = CIImage(cvPixelBuffer: ob, options: [.colorSpace: srgb])
+                        .transformed(by: CGAffineTransform(translationX: CGFloat(tx * S), y: CGFloat(ty * S)))
+                    let crop = CGRect(x: x0 * S, y: y0 * S, width: (x1 - x0) * S, height: (y1 - y0) * S)
+                    guard let cg = ctx.createCGImage(tile, from: crop) else { esrganWhy = "could not read a tile"; return nil }
+                    result = CIImage(cgImage: cg)
+                        .transformed(by: CGAffineTransform(translationX: crop.minX, y: crop.minY))
+                        .composited(over: result)
+                } catch {
+                    esrganWhy = "prediction failed: \(error.localizedDescription)"
+                    return nil
+                }
+            }
+        }
+        return result.cropped(to: CGRect(x: 0, y: 0, width: W * S, height: H * S))
+    }
+}
