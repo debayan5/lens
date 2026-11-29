@@ -2,6 +2,18 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.8.0",
+      "date": "2026-11-28",
+      "changes": [
+        "Zoom now goes up to 30x. New zoom stops at 5x, 10x and 30x. Beyond the camera's own zoom limit the viewfinder crops in, and the crop is used when the photo is made.",
+        "Super zoom: from 3x up, Photo mode takes a burst of 6 to 12 frames instead of one shot. Saving works exactly as before.",
+        "Stabilization: the viewfinder uses video stabilization, and Lens waits until the phone is steady before the burst starts. Blurry frames are dropped and sharper frames count more in the merge.",
+        "Multi-frame super resolution: frames are aligned with sub-pixel accuracy, merged, and detail softened by averaging is restored.",
+        "AI reconstruction: the merged crop is upscaled with Apple's on-device super-resolution model (iOS 26 or later), then resized to 12 MP. The model downloads in the background the first time; until it is ready Lens uses standard upscaling and says so.",
+        "At 3x and above, Photo mode uses this pipeline even when APPLE is on. RAW is unchanged."
+      ]
+    },
+    {
       "version": "1.7.4",
       "date": "2026-11-28",
       "changes": [

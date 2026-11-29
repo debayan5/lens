@@ -61,6 +61,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var timer = 0
     @Published var countdown = 0
     private var cdToken = 0
+    @Published var softScale: CGFloat = 1
+    private var zoomBurstOn = false
+    private var zoomFrames = 8
+    private var zoomCount = 0
+    private var zoomBest: Float = 0
+    private var zoomWSum: Double = 0
+    private var zoomTotal = 1.0
+    private var zoomSoft: CGFloat = 1
+    private let maxDisplayZoom = 30.0
     private var volObs: NSKeyValueObservation?
     private var lastButton = Date.distantPast
     private var blurFactor = 0.017
@@ -74,6 +83,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     func start() {
         watchVolume()
         checkWhatsNew()
+        prepareAI()
         AVCaptureDevice.requestAccess(for: .video) { ok in
             guard ok else { return }
             let found = AVCaptureDevice.DiscoverySession(
@@ -97,7 +107,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     var displayZoom: Double { Double(zoom) * (current.map { factor($0) } ?? 1) }
     var zoomStops: [Double] {
-        backLenses.contains { $0.deviceType == .builtInUltraWideCamera } ? [0.5, 1, 2] : [1, 2]
+        backLenses.contains { $0.deviceType == .builtInUltraWideCamera } ? [0.5, 1, 2, 5, 10, 30] : [1, 2, 5, 10, 30]
     }
     func nearestStop(_ z: Double) -> Double {
         zoomStops.min { abs(log(max(z, 0.01) / $0)) < abs(log(max(z, 0.01) / $1)) } ?? 1
@@ -162,7 +172,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 d.automaticallyAdjustsVideoHDREnabled = false
                 d.isVideoHDREnabled = false
             }
-            d.videoZoomFactor = min(max(z, d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor)
+            let dz = min(max(min(z, self.deviceCap(d)), d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor)
+            d.videoZoomFactor = dz
+            let softNow = max(1, z / dz)
             d.setExposureTargetBias(min(max(bias, d.minExposureTargetBias), d.maxExposureTargetBias))
             d.unlockForConfiguration()
             self.configureLive(portrait && depthNow, front: d.position == .front)
@@ -171,6 +183,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 self.previewLayer?.session = self.session
                 self.depthOK = portrait ? depthNow : true
                 self.fps = fpsNow
+                self.softScale = softNow
+                if let c = self.previewLayer?.connection, c.isVideoStabilizationSupported {
+                    c.preferredVideoStabilizationMode = .auto      // steadier viewfinder at high zoom
+                }
             }
         }
     }
@@ -356,19 +372,26 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     func setZoom(_ z: CGFloat) {
         queue.async {
             guard let d = self.device else { return }
-            let v = min(max(z, d.minAvailableVideoZoomFactor), min(d.maxAvailableVideoZoomFactor, 10))
+            let maxT = CGFloat(self.maxDisplayZoom / self.factor(d))          // 30x on screen, whatever the lens
+            let t = min(max(z, d.minAvailableVideoZoomFactor), maxT)
+            let dz = min(t, self.deviceCap(d))                                // the camera zooms up to its own limit...
             try? d.lockForConfiguration()
-            d.videoZoomFactor = v
+            d.videoZoomFactor = dz
             d.unlockForConfiguration()
-            DispatchQueue.main.async { self.zoom = v; self.flashZoom() }
+            DispatchQueue.main.async { self.zoom = t; self.softScale = t / dz; self.flashZoom() }   // ...the viewfinder crops the rest
         }
     }
 
+    private func deviceCap(_ d: AVCaptureDevice) -> CGFloat { min(d.maxAvailableVideoZoomFactor, 15) }
+
     func focus(at p: CGPoint) {
         guard let layer = previewLayer else { return }
-        let dp = layer.captureDevicePointConverted(fromLayerPoint: p)
+        let c = CGPoint(x: layer.bounds.midX, y: layer.bounds.midY)
+        let s = max(softScale, 1)
+        let lp = CGPoint(x: c.x + (p.x - c.x) / s, y: c.y + (p.y - c.y) / s)     // undo the extra viewfinder crop
+        let dp = layer.captureDevicePointConverted(fromLayerPoint: lp)
         focusPoint = p
-        lastFocusNorm = CGPoint(x: p.x / max(layer.bounds.width, 1), y: p.y / max(layer.bounds.height, 1))
+        lastFocusNorm = CGPoint(x: lp.x / max(layer.bounds.width, 1), y: lp.y / max(layer.bounds.height, 1))
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.focusPoint = nil }
         queue.async {
             guard let d = self.device else { return }
@@ -398,11 +421,14 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         if timer > 0 { startCountdown { self.captureNow() } } else { captureNow() }
     }
 
+    private var needsSuperZoom: Bool { mode == .photo && !rawMode && displayZoom >= 3.0 }
+
     private func captureNow() {
-        if steady { waitSteady { self.performCapture() } } else { performCapture() }
+        if steady || needsSuperZoom { waitSteady { self.performCapture() } } else { performCapture() }
     }
 
     private func performCapture() {
+        if needsSuperZoom { startZoomBurst(); return }
         captureMode = mode
         captureApple = appleProc && mode == .photo
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -473,6 +499,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             if self.captureMode == .portrait { self.portrait(photo); return }
             if self.captureApple { self.appleSave(photo); return }
             guard let pb = photo.pixelBuffer else { self.fail(); return }
+            if self.zoomBurstOn { self.zoomStep(photo, pb); return }
             switch self.captureMode {
             case .night: self.nightStep(photo, pb)
             case .portrait: break
@@ -642,6 +669,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     // MARK: Saving
 
     private func fail() {
+        zoomBurstOn = false
         DispatchQueue.main.async { self.busy = false; self.note("Capture failed") }
     }
 
@@ -802,3 +830,211 @@ final class Sounds {
     func nightStart() { soft?.currentTime = 0; soft?.play() }          // one soft tick when capture begins
     func nightEnd() { done?.currentTime = 0; done?.play() }            // quick double tick when it's done
 }
+
+// MARK: Super zoom (steady burst, sharp-frame weighting, alignment, detail restore, AI reconstruction)
+
+extension CameraModel {
+    fileprivate func startZoomBurst() {
+        captureMode = .photo
+        captureApple = false
+        zoomTotal = displayZoom
+        zoomSoft = softScale
+        zoomFrames = zoomTotal >= 15 ? 12 : (zoomTotal >= 6 ? 9 : 6)
+        busy = true; progress = 0
+        zoomBurstOn = true
+        Sounds.shared.shutter()
+        proc.async {
+            self.nightAcc = nil; self.nightRef = nil
+            self.zoomCount = 0; self.zoomBest = 0; self.zoomWSum = 0
+            self.nightGrab()
+        }
+    }
+
+    fileprivate func zoomStep(_ photo: AVCapturePhoto, _ pb: CVPixelBuffer) {
+        var f = CIImage(cvPixelBuffer: pb)
+        let sharp = max(sharpness(f), 0.01)
+        let w = Double(sharp * sharp)                                   // sharper frames count more
+        if zoomCount == 0 || nightRef == nil || nightAcc == nil {
+            if let flat = flatten(f, f.extent) {
+                nightRef = flat; nightAcc = flat; nightO = orient(photo)
+                zoomBest = sharp; zoomWSum = w
+            }
+        } else if let ref = nightRef, let acc = nightAcc, sharp >= zoomBest * 0.55 {   // blurry frames are dropped
+            zoomBest = max(zoomBest, sharp)
+            let k: CGFloat = 0.25                                       // register on a small copy, apply at full size
+            let req = VNTranslationalImageRegistrationRequest(
+                targetedCIImage: f.transformed(by: CGAffineTransform(scaleX: k, y: k)), options: [:])
+            if (try? VNSequenceRequestHandler().perform([req], on: ref.transformed(by: CGAffineTransform(scaleX: k, y: k)))) != nil,
+               let t = (req.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform {
+                f = f.transformed(by: CGAffineTransform(translationX: t.tx / k, y: t.ty / k))
+            }
+            let mix = CIFilter.dissolveTransition()
+            mix.inputImage = acc
+            mix.targetImage = f
+            mix.time = Float(w / (zoomWSum + w))
+            if let out = mix.outputImage, let flat = flatten(out, ref.extent) { nightAcc = flat; zoomWSum += w }
+        }
+        zoomCount += 1
+        let p = Double(zoomCount) / Double(zoomFrames)
+        DispatchQueue.main.async { self.progress = p }
+        if zoomCount < zoomFrames { nightGrab() } else { zoomFinish() }
+    }
+
+    fileprivate func sharpness(_ img: CIImage) -> Float {
+        let e = img.extent
+        let side = min(e.width, e.height) * 0.5
+        let r = CGRect(x: e.midX - side / 2, y: e.midY - side / 2, width: side, height: side)
+        let k = 256 / side
+        let small = img.cropped(to: r)
+            .transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
+            .transformed(by: CGAffineTransform(scaleX: k, y: k))
+        let ed = CIFilter.edges()
+        ed.inputImage = small
+        ed.intensity = 8
+        guard let eo = ed.outputImage else { return 1 }
+        let av = CIFilter.areaAverage()
+        av.inputImage = eo
+        av.extent = eo.extent
+        guard let out = av.outputImage else { return 1 }
+        var px = [UInt8](repeating: 0, count: 4)
+        ctx.render(out, toBitmap: &px, rowBytes: 4, bounds: out.extent, format: .RGBA8, colorSpace: nil)
+        return Float(Int(px[0]) + Int(px[1]) + Int(px[2])) / 3
+    }
+
+    fileprivate func zoomFinish() {
+        zoomBurstOn = false
+        Sounds.shared.nightEnd()
+        guard let acc = nightAcc, let ref = nightRef else {
+            DispatchQueue.main.async { self.busy = false; self.progress = 0 }
+            return
+        }
+        let total = zoomTotal, soft = max(zoomSoft, 1), o = nightO
+        // trim the edges lost to alignment, then restore detail softened by averaging
+        let r = ref.extent.insetBy(dx: ref.extent.width * 0.015, dy: ref.extent.height * 0.015).integral
+        var img = acc.cropped(to: r)
+        let us = CIFilter.unsharpMask()
+        us.inputImage = img; us.radius = 2.0; us.intensity = 0.7
+        img = us.outputImage ?? img
+        // the part of the frame the viewfinder showed beyond the camera's own zoom limit
+        if soft > 1.01 {
+            let e = img.extent
+            let w = e.width / soft, h = e.height / soft
+            img = img.cropped(to: CGRect(x: e.midX - w / 2, y: e.midY - h / 2, width: w, height: h).integral)
+        }
+        img = img.transformed(by: CGAffineTransform(translationX: -img.extent.minX, y: -img.extent.minY))
+        Task {
+            let out = await self.reconstruct(img, total: total)
+            self.savePNG(self.mirror(out.oriented(forExifOrientation: o)))
+            await MainActor.run { self.busy = false; self.progress = 0 }
+        }
+    }
+
+    fileprivate func resize(_ img: CIImage, longSide: CGFloat) -> CIImage {
+        let cur = max(img.extent.width, img.extent.height)
+        guard cur > 0, abs(cur - longSide) > 1 else { return img }
+        let l = CIFilter.lanczosScaleTransform()
+        l.inputImage = img
+        l.scale = Float(longSide / cur)
+        l.aspectRatio = 1
+        return l.outputImage ?? img
+    }
+
+    // AI reconstruction: Apple's on-device super-resolution model (iOS 26+), then a normal resize to 12 MP
+    fileprivate func reconstruct(_ img: CIImage, total: Double) async -> CIImage {
+        let realW = 4032.0 / max(total, 1)            // how much true detail this crop holds
+        var result: CIImage?
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), VTSuperResolutionScalerConfiguration.isSupported {
+            let ks = VTSuperResolutionScalerConfiguration.supportedScaleFactors
+            let want = realW > 1008 ? 2 : 4
+            let k = ks.contains(want) ? want : (ks.filter { $0 >= 2 && $0 <= want }.max() ?? 0)
+            if k >= 2 {
+                let lin = k == 4 ? min(max(realW * 2, 224), 1008) : min(max(realW * 1.5, 224), 2016)
+                result = await aiUpscale(resize(img, longSide: CGFloat(lin)), factor: k)
+            }
+        }
+        #endif
+        let usedAI = result != nil
+        if !usedAI { DispatchQueue.main.async { self.note("AI zoom not ready, used standard upscaling") } }
+        var out = resize(result ?? img, longSide: 4032)
+        let us = CIFilter.unsharpMask()
+        us.inputImage = out; us.radius = usedAI ? 1.5 : 2.5; us.intensity = usedAI ? 0.35 : 0.9
+        out = us.outputImage ?? out
+        return out
+    }
+
+    fileprivate func prepareAI() {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) { prepareAIModel() }
+        #endif
+    }
+}
+
+#if compiler(>=6.2)
+extension CameraModel {
+    @available(iOS 26.0, *)
+    fileprivate func aiUpscale(_ img: CIImage, factor: Int) async -> CIImage? {
+        let w = Int(img.extent.width.rounded()), h = Int(img.extent.height.rounded())
+        guard w >= 32, h >= 32,
+              let inType = VTSuperResolutionScalerConfiguration.InputType(rawValue: 2),
+              let quality = VTSuperResolutionScalerConfiguration.QualityPrioritization(rawValue: 1),
+              let rev = VTSuperResolutionScalerConfiguration.Revision(rawValue: 1) else { return nil }
+        let made: VTSuperResolutionScalerConfiguration? = VTSuperResolutionScalerConfiguration(
+            frameWidth: w, frameHeight: h, scaleFactor: factor, inputType: inType,
+            usePrecomputedFlow: false, qualityPrioritization: quality, revision: rev)
+        guard let cfg = made else { return nil }
+        let status = String(describing: cfg.configurationModelStatus).lowercased()
+        if status.contains("required") { cfg.downloadConfigurationModel { _ in }; return nil }
+        if status.contains("downloading") { return nil }
+
+        let fmt = cfg.supportedPixelFormats.contains(kCVPixelFormatType_32BGRA)
+            ? kCVPixelFormatType_32BGRA : (cfg.supportedPixelFormats.first ?? kCVPixelFormatType_32BGRA)
+        let io: [String: Any] = [:]
+        let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: io,
+                                    kCVPixelBufferMetalCompatibilityKey as String: true]
+        var inBuf: CVPixelBuffer?, outBuf: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, w, h, fmt, attrs as CFDictionary, &inBuf)
+        CVPixelBufferCreate(kCFAllocatorDefault, w * factor, h * factor, fmt, attrs as CFDictionary, &outBuf)
+        guard let ib = inBuf, let ob = outBuf else { return nil }
+        ctx.render(img, to: ib)
+
+        let srcF: VTFrameProcessorFrame? = VTFrameProcessorFrame(buffer: ib, presentationTimeStamp: .zero)
+        let dstF: VTFrameProcessorFrame? = VTFrameProcessorFrame(buffer: ob, presentationTimeStamp: .zero)
+        guard let src = srcF, let dst = dstF,
+              let mode = VTSuperResolutionScalerParameters.SubmissionMode(rawValue: 1) else { return nil }
+        let pr: VTSuperResolutionScalerParameters? = VTSuperResolutionScalerParameters(
+            sourceFrame: src, previousFrame: nil, previousOutputFrame: nil, opticalFlow: nil,
+            submissionMode: mode, destinationFrame: dst)
+        guard let params = pr else { return nil }
+
+        let p = VTFrameProcessor()
+        do {
+            try p.startSession(configuration: cfg)
+            try await p.process(parameters: params)
+            p.endSession()
+        } catch {
+            p.endSession()
+            return nil
+        }
+        return CIImage(cvPixelBuffer: ob)
+    }
+
+    // Ask the system to fetch the AI model in the background so it is ready before the first zoom photo
+    @available(iOS 26.0, *)
+    fileprivate func prepareAIModel() {
+        guard VTSuperResolutionScalerConfiguration.isSupported,
+              let inType = VTSuperResolutionScalerConfiguration.InputType(rawValue: 2),
+              let quality = VTSuperResolutionScalerConfiguration.QualityPrioritization(rawValue: 1),
+              let rev = VTSuperResolutionScalerConfiguration.Revision(rawValue: 1) else { return }
+        for k in [2, 4] where VTSuperResolutionScalerConfiguration.supportedScaleFactors.contains(k) {
+            let made: VTSuperResolutionScalerConfiguration? = VTSuperResolutionScalerConfiguration(
+                frameWidth: 512, frameHeight: 384, scaleFactor: k, inputType: inType,
+                usePrecomputedFlow: false, qualityPrioritization: quality, revision: rev)
+            if let c = made, String(describing: c.configurationModelStatus).lowercased().contains("required") {
+                DispatchQueue.main.async { self.note("Downloading AI zoom model") }
+                c.downloadConfigurationModel { _ in }
+            }
+        }
+    }
+}
+#endif

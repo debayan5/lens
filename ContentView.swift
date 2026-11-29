@@ -83,6 +83,7 @@ struct ContentView: View {
     var viewfinder: some View {
         ZStack {
             Preview(model: m)
+                .scaleEffect(m.softScale)
                 .rotation3DEffect(.degrees(flipAngle), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
                 .onTapGesture(count: 2) { animatedFlip() }
                 .onTapGesture { m.focus(at: $0) }
