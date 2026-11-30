@@ -18,18 +18,18 @@
       "tintColor": "FFCC00",
       "beta": false,
       "screenshotURLs": [],
-      "version": "1.9.1",
+      "version": "1.9.2",
       "versionDate": "2026-11-30",
-      "versionDescription": "- Fixed: AI zoom photos could have large black blocks. The model's output tiles are now copied into opaque images, checked for broken (mostly black) tiles, and a broken tile is replaced with normal upscaling. If broken tiles appear, the photo is redone on the GPU instead of the Neural Engine.",
-      "size": 31661992,
-      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.9.1/Lens.ipa",
+      "versionDescription": "- AI zoom: removed the extra sharpening applied after the model, which caused bright halos around edges.\n- AI zoom: the result now mixes in 20% of the plain upscaled image to soften the painted look. Standard upscaling (when the AI is not used) still gets its sharpening.",
+      "size": 31662197,
+      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.9.2/Lens.ipa",
       "versions": [
         {
-          "version": "1.9.1",
+          "version": "1.9.2",
           "date": "2026-11-30",
-          "size": 31661992,
-          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.9.1/Lens.ipa",
-          "localizedDescription": "- Fixed: AI zoom photos could have large black blocks. The model's output tiles are now copied into opaque images, checked for broken (mostly black) tiles, and a broken tile is replaced with normal upscaling. If broken tiles appear, the photo is redone on the GPU instead of the Neural Engine.",
+          "size": 31662197,
+          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.9.2/Lens.ipa",
+          "localizedDescription": "- AI zoom: removed the extra sharpening applied after the model, which caused bright halos around edges.\n- AI zoom: the result now mixes in 20% of the plain upscaled image to soften the painted look. Standard upscaling (when the AI is not used) still gets its sharpening.",
           "minOSVersion": "16.0"
         }
       ]
