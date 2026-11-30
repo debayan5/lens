@@ -2,6 +2,13 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.9.1",
+      "date": "2026-11-29",
+      "changes": [
+        "Fixed: AI zoom photos could have large black blocks. The model's output tiles are now copied into opaque images, checked for broken (mostly black) tiles, and a broken tile is replaced with normal upscaling. If broken tiles appear, the photo is redone on the GPU instead of the Neural Engine."
+      ]
+    },
+    {
       "version": "1.9.0",
       "date": "2026-11-29",
       "changes": [

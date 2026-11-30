@@ -76,7 +76,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var aiReason = ""
     private var aiDownloadError = ""
     private var esrgan: MLModel?
-    private var esrganTried = false
+    private var esrganUnits: MLComputeUnits = .all
     private var esrganWhy = ""
     private var volObs: NSKeyValueObservation?
     private var lastButton = Date.distantPast
@@ -1103,34 +1103,89 @@ extension CameraModel {
 // MARK: Real-ESRGAN x4plus (Core ML, bundled at build time)
 
 extension CameraModel {
-    fileprivate func loadESRGAN() -> MLModel? {
-        if let m = esrgan { return m }
-        guard !esrganTried else { return nil }
-        esrganTried = true
+    fileprivate func loadESRGAN(units: MLComputeUnits) -> MLModel? {
+        if let m = esrgan, esrganUnits == units { return m }
         guard let url = Bundle.main.url(forResource: "RealESRGAN_x4plus", withExtension: "mlmodelc") else {
             esrganWhy = "model is not in this build"
             return nil
         }
         let cfg = MLModelConfiguration()
-        cfg.computeUnits = .all
-        do { esrgan = try MLModel(contentsOf: url, configuration: cfg) }
-        catch { esrganWhy = "could not load: \(error.localizedDescription)" }
+        cfg.computeUnits = units
+        do {
+            esrgan = try MLModel(contentsOf: url, configuration: cfg)
+            esrganUnits = units
+        } catch {
+            esrganWhy = "could not load: \(error.localizedDescription)"
+            return nil
+        }
         return esrgan
     }
 
-    // Runs after the burst merge: 4x pass (and a second pass when the crop is small enough to afford it)
+    // Runs after the burst merge: 4x pass (and a second pass when the crop is small enough to afford it).
+    // If a tile comes back broken, redo the photo on the GPU instead of the Neural Engine.
     fileprivate func esrganReconstruct(_ img: CIImage, realW: Double) -> CIImage? {
-        guard let model = loadESRGAN() else { return nil }
         let L = min(max(realW * 1.5, 256), 1008)
-        var cur = resize(img, longSide: CGFloat(L))
-        cur = cur.transformed(by: CGAffineTransform(translationX: -cur.extent.minX, y: -cur.extent.minY))
-        guard var out = esrganPass(cur, model: model, maxTiles: 12) else { return nil }
-        if max(out.extent.width, out.extent.height) < 3000,
-           let second = esrganPass(out, model: model, maxTiles: 6) { out = second }
-        return out
+        var start = resize(img, longSide: CGFloat(L))
+        start = start.transformed(by: CGAffineTransform(translationX: -start.extent.minX, y: -start.extent.minY))
+        let tries: [MLComputeUnits] = [.all, .cpuAndGPU]
+        for (i, units) in tries.enumerated() {
+            guard let model = loadESRGAN(units: units) else { return nil }
+            var bad = 0
+            guard var out = esrganPass(start, model: model, maxTiles: 12, bad: &bad) else { return nil }
+            if max(out.extent.width, out.extent.height) < 3000 {
+                var bad2 = 0
+                if let second = esrganPass(out, model: model, maxTiles: 6, bad: &bad2) { out = second; bad += bad2 }
+            }
+            if bad > 0 && i == 0 { esrganWhy = "broken tiles on the Neural Engine, retrying on the GPU"; continue }
+            if bad > 0 { esrganWhy = "\(bad) tile(s) replaced with normal upscaling" }
+            return out.settingAlphaOne(in: out.extent)
+        }
+        return nil
     }
 
-    fileprivate func esrganPass(_ img: CIImage, model: MLModel, maxTiles: Int) -> CIImage? {
+    // Average brightness and share of near-black pixels, sampled sparsely (also forces the buffer to be read coherently)
+    fileprivate func lumaStats(_ pb: CVPixelBuffer) -> (mean: Double, black: Double)? {
+        guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return nil }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), bpr = CVPixelBufferGetBytesPerRow(pb)
+        let p = base.assumingMemoryBound(to: UInt8.self)
+        var sum = 0.0, black = 0.0, n = 0.0
+        var y = 0
+        while y < h {
+            var x = 0
+            while x < w {
+                let i = y * bpr + x * 4
+                let l = 0.114 * Double(p[i]) + 0.587 * Double(p[i + 1]) + 0.299 * Double(p[i + 2])
+                sum += l
+                if l < 6 { black += 1 }
+                n += 1
+                x += 16
+            }
+            y += 16
+        }
+        return n > 0 ? (sum / n, black / n) : nil
+    }
+
+    // Copy the model's output into memory we own and ignore its alpha channel (it can come back as 0)
+    fileprivate func opaqueCopy(_ pb: CVPixelBuffer, _ space: CGColorSpace) -> CGImage? {
+        guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return nil }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), bpr = CVPixelBufferGetBytesPerRow(pb)
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        guard let src = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
+                                  space: space, bitmapInfo: info),
+              let srcImg = src.makeImage(),
+              let dst = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: info) else { return nil }
+        dst.draw(srcImg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return dst.makeImage()
+    }
+
+    fileprivate func esrganPass(_ img: CIImage, model: MLModel, maxTiles: Int, bad: inout Int) -> CIImage? {
         let md = model.modelDescription
         guard let inName = md.inputDescriptionsByName.first(where: { $0.value.type == .image })?.key,
               let outName = md.outputDescriptionsByName.first(where: { $0.value.type == .image })?.key,
@@ -1171,15 +1226,26 @@ extension CameraModel {
                     guard let ob = out.featureValue(for: outName)?.imageBufferValue else {
                         esrganWhy = "model returned no image"; return nil
                     }
+                    // Is this tile usable? A broken tile is mostly black while its input is not.
+                    var tile: CIImage
+                    if let o = lumaStats(ob), let i = lumaStats(ib) {
+                        let broken = (o.black > 0.2 && i.black < 0.05) || (i.mean > 20 && o.mean < i.mean * 0.5)
+                        if !broken, let cg = opaqueCopy(ob, srgb) {
+                            tile = CIImage(cgImage: cg)
+                        } else {
+                            bad += 1                       // plain 4x upscale of just this tile
+                            let src = base.cropped(to: rect)
+                                .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+                            tile = resize(src, longSide: CGFloat(T * S))
+                        }
+                    } else {
+                        tile = CIImage(cvPixelBuffer: ob, options: [.colorSpace: srgb])
+                    }
                     let x0 = tx == 0 ? 0 : tx + m, x1 = tx + T >= W ? W : tx + T - m
                     let y0 = ty == 0 ? 0 : ty + m, y1 = ty + TH >= H ? H : ty + TH - m
-                    let tile = CIImage(cvPixelBuffer: ob, options: [.colorSpace: srgb])
-                        .transformed(by: CGAffineTransform(translationX: CGFloat(tx * S), y: CGFloat(ty * S)))
                     let crop = CGRect(x: x0 * S, y: y0 * S, width: (x1 - x0) * S, height: (y1 - y0) * S)
-                    guard let cg = ctx.createCGImage(tile, from: crop) else { esrganWhy = "could not read a tile"; return nil }
-                    result = CIImage(cgImage: cg)
-                        .transformed(by: CGAffineTransform(translationX: crop.minX, y: crop.minY))
-                        .composited(over: result)
+                    tile = tile.transformed(by: CGAffineTransform(translationX: CGFloat(tx * S), y: CGFloat(ty * S)))
+                    result = tile.cropped(to: crop).composited(over: result)
                 } catch {
                     esrganWhy = "prediction failed: \(error.localizedDescription)"
                     return nil
