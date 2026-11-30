@@ -980,9 +980,20 @@ extension CameraModel {
         let usedAI = result != nil
         let why = esrganWhy.isEmpty ? aiReason : "Real-ESRGAN: \(esrganWhy); Apple: \(aiReason)"
         DispatchQueue.main.async { self.aiStatus = usedAI ? "AI zoom: used on the last photo" : "AI zoom not used: \(why)" }
-        var out = resize(result ?? img, longSide: 4032)
+        if let ai = result {
+            // No extra sharpening after the model (it caused bright halos).
+            // Mix in 20% of the plain upscale to soften the painted look.
+            let big = resize(ai, longSide: 4032)
+            let plain = resize(img, longSide: 4032).cropped(to: big.extent)
+            let mix = CIFilter.dissolveTransition()
+            mix.inputImage = big
+            mix.targetImage = plain
+            mix.time = 0.2
+            return (mix.outputImage ?? big).cropped(to: big.extent)
+        }
+        var out = resize(img, longSide: 4032)
         let us = CIFilter.unsharpMask()
-        us.inputImage = out; us.radius = usedAI ? 1.5 : 2.5; us.intensity = usedAI ? 0.35 : 0.9
+        us.inputImage = out; us.radius = 2.5; us.intensity = 0.9
         out = us.outputImage ?? out
         return out
     }

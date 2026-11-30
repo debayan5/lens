@@ -2,6 +2,14 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.9.2",
+      "date": "2026-11-29",
+      "changes": [
+        "AI zoom: removed the extra sharpening applied after the model, which caused bright halos around edges.",
+        "AI zoom: the result now mixes in 20% of the plain upscaled image to soften the painted look. Standard upscaling (when the AI is not used) still gets its sharpening."
+      ]
+    },
+    {
       "version": "1.9.1",
       "date": "2026-11-29",
       "changes": [
