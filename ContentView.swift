@@ -108,17 +108,19 @@ struct ContentView: View {
             VStack {
                 if !m.toast.isEmpty { badge(m.toast).padding(.top, 10) }
                 if m.showZoom { badge(String(format: "%.1f×", m.displayZoom)).padding(.top, 10) }
-                if (m.displayZoom >= 3 || m.aiStatus.contains("ownload")) && !m.aiStatus.isEmpty {
-                    Text(m.aiStatus)
-                        .font(.system(size: 10, weight: .semibold))
-                        .multilineTextAlignment(.center).lineLimit(3)
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                        .padding(.horizontal, 12).padding(.top, 6)
+                if m.displayZoom >= 5 && m.mode == .photo && !m.isFront {
+                    HStack(spacing: 5) {
+                        Circle().fill(m.shaky ? Color.orange : Color.green).frame(width: 7, height: 7)
+                        Text(m.shaky ? "Shaky" : "Steady").font(.system(size: 11, weight: .semibold))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 6)
                 }
                 Spacer()
                 if m.busy && m.mode == .night { badge("Hold still…").padding(.bottom, 8) }
                 if m.waiting { badge("Hold steady… tap to cancel").padding(.bottom, 8) }
+                if m.processing { badge("Processing…").padding(.bottom, 8) }
                 if m.mode == .portrait && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
                 lensChips.padding(.bottom, 10)
             }

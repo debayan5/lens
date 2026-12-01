@@ -2,6 +2,15 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.10.0",
+      "date": "2026-11-30",
+      "changes": [
+        "Maximum zoom is now 15x. The zoom shortcuts are 0.5, 1, 2, 5 and 15.",
+        "Gyroscope stability from 5x up: a small Steady / Shaky indicator shows at the top of the viewfinder, the steady wait before the burst gets stricter the more you zoom (and waits up to 4 s), and burst frames taken while the phone was moving are dropped.",
+        "Super zoom messages are now simple: Hold steady, then Processing, then Saved. No AI model messages are shown."
+      ]
+    },
+    {
       "version": "1.9.2",
       "date": "2026-11-29",
       "changes": [

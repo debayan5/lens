@@ -71,7 +71,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var zoomWSum: Double = 0
     private var zoomTotal = 1.0
     private var zoomSoft: CGFloat = 1
-    private let maxDisplayZoom = 30.0
+    private let maxDisplayZoom = 15.0
+    @Published var processing = false
+    @Published var shaky = false
+    private var motionOn = false
+    private var monitorGyro = false
+    private var gyroNow = 0.0
+    private var accNow = 0.0
     @Published var aiStatus = ""
     private var aiReason = ""
     private var aiDownloadError = ""
@@ -115,7 +121,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     var displayZoom: Double { Double(zoom) * (current.map { factor($0) } ?? 1) }
     var zoomStops: [Double] {
-        backLenses.contains { $0.deviceType == .builtInUltraWideCamera } ? [0.5, 1, 2, 5, 10, 30] : [1, 2, 5, 10, 30]
+        backLenses.contains { $0.deviceType == .builtInUltraWideCamera } ? [0.5, 1, 2, 5, 15] : [1, 2, 5, 15]
     }
     func nearestStop(_ z: Double) -> Double {
         zoomStops.min { abs(log(max(z, 0.01) / $0)) < abs(log(max(z, 0.01) / $1)) } ?? 1
@@ -192,6 +198,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 self.depthOK = portrait ? depthNow : true
                 self.fps = fpsNow
                 self.softScale = softNow
+                self.updateMotionNeed()
                 if let c = self.previewLayer?.connection, c.isVideoStabilizationSupported {
                     c.preferredVideoStabilizationMode = .auto      // steadier viewfinder at high zoom
                 }
@@ -288,6 +295,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         guard m != mode, !busy else { return }
         mode = m
         UISelectionFeedbackGenerator().selectionChanged()
+        updateMotionNeed()
         if !isFront { selectBack() } else { reselect() }
     }
 
@@ -386,7 +394,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             try? d.lockForConfiguration()
             d.videoZoomFactor = dz
             d.unlockForConfiguration()
-            DispatchQueue.main.async { self.zoom = t; self.softScale = t / dz; self.flashZoom() }   // ...the viewfinder crops the rest
+            DispatchQueue.main.async { self.zoom = t; self.softScale = t / dz; self.flashZoom(); self.updateMotionNeed() }   // ...the viewfinder crops the rest
         }
     }
 
@@ -424,7 +432,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     func capture() {
         if countdown > 0 { cancelCountdown(); return }                           // tap again to cancel the timer
-        if waiting { motion.stopDeviceMotionUpdates(); waiting = false; return }   // tap again to cancel steady wait
+        if waiting { waiting = false; updateMotionNeed(); return }                 // tap again to cancel steady wait
         guard !busy else { return }
         if timer > 0 { startCountdown { self.captureNow() } } else { captureNow() }
     }
@@ -541,24 +549,60 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         save(d, uti: heic ? "public.heic" : "public.jpeg")
     }
 
-    private func waitSteady(_ go: @escaping () -> Void) {
-        guard motion.isDeviceMotionAvailable else { go(); return }
-        waiting = true
-        var still = 0, ticks = 0
+    // MARK: Gyroscope steadiness (strict from 5x up)
+
+    private func steadyScale() -> Double {
+        displayZoom >= 5 ? max(0.5, (5.0 / displayZoom).squareRoot()) : 1.0     // stricter the more you zoom
+    }
+
+    fileprivate func startMotion() {
+        guard !motionOn, motion.isDeviceMotionAvailable else { return }
+        motionOn = true
         motion.deviceMotionUpdateInterval = 1.0 / 60
         motion.startDeviceMotionUpdates(to: .main) { [weak self] dm, _ in
-            guard let self = self, let dm = dm, self.waiting else { return }
-            ticks += 1
+            guard let self = self, let dm = dm else { return }
             let r = dm.rotationRate, a = dm.userAcceleration
             let spin = (r.x * r.x + r.y * r.y + r.z * r.z).squareRoot()
             let shake = (a.x * a.x + a.y * a.y + a.z * a.z).squareRoot()
-            still = (spin < 0.08 && shake < 0.04) ? still + 1 : 0
-            if still >= 8 || ticks > 150 {          // ~0.13 s of stillness, or give up after 2.5 s
-                self.motion.stopDeviceMotionUpdates()
-                self.waiting = false
-                go()
+            self.gyroNow = 0.5 * self.gyroNow + 0.5 * spin
+            self.accNow = 0.5 * self.accNow + 0.5 * shake
+            let k = self.steadyScale()
+            let s = self.shaky ? self.gyroNow > 0.05 * k : self.gyroNow > 0.07 * k
+            if self.monitorGyro && s != self.shaky { self.shaky = s }
+        }
+    }
+
+    // Keep the gyroscope running only while something needs it
+    func updateMotionNeed() {
+        monitorGyro = displayZoom >= 5 && mode == .photo && !isFront
+        let need = monitorGyro || waiting || zoomBurstOn
+        if need { startMotion() }
+        else if motionOn { motion.stopDeviceMotionUpdates(); motionOn = false }
+        if !monitorGyro && shaky { shaky = false }
+    }
+
+    private func waitSteady(_ go: @escaping () -> Void) {
+        guard motion.isDeviceMotionAvailable else { go(); return }
+        waiting = true
+        startMotion()
+        var still = 0, ticks = 0
+        let k = steadyScale()
+        let limit = needsSuperZoom ? 240 : 150
+        func poll() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+                guard let self = self, self.waiting else { return }
+                ticks += 1
+                still = (self.gyroNow < 0.08 * k && self.accNow < 0.04 * k) ? still + 1 : 0
+                if still >= 8 || ticks > limit {          // ~0.13 s of stillness, or give up (2.5 s, 4 s when zoomed)
+                    self.waiting = false
+                    self.updateMotionNeed()
+                    go()
+                } else {
+                    poll()
+                }
             }
         }
+        poll()
     }
 
     private func orient(_ p: AVCapturePhoto) -> Int32 {
@@ -678,7 +722,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     private func fail() {
         zoomBurstOn = false
-        DispatchQueue.main.async { self.busy = false; self.note("Capture failed") }
+        DispatchQueue.main.async { self.busy = false; self.processing = false; self.updateMotionNeed(); self.note("Capture failed") }
     }
 
     private func note(_ t: String) {
@@ -850,6 +894,8 @@ extension CameraModel {
         zoomFrames = zoomTotal >= 15 ? 12 : (zoomTotal >= 6 ? 9 : 6)
         busy = true; progress = 0
         zoomBurstOn = true
+        processing = true
+        startMotion()
         Sounds.shared.shutter()
         proc.async {
             self.nightAcc = nil; self.nightRef = nil
@@ -867,7 +913,7 @@ extension CameraModel {
                 nightRef = flat; nightAcc = flat; nightO = orient(photo)
                 zoomBest = sharp; zoomWSum = w
             }
-        } else if let ref = nightRef, let acc = nightAcc, sharp >= zoomBest * 0.55 {   // blurry frames are dropped
+        } else if let ref = nightRef, let acc = nightAcc, sharp >= zoomBest * 0.55, gyroNow < 0.25 * steadyScale() {   // frames shot while the phone moved are dropped   // blurry frames are dropped
             zoomBest = max(zoomBest, sharp)
             let k: CGFloat = 0.25                                       // register on a small copy, apply at full size
             let req = VNTranslationalImageRegistrationRequest(
@@ -911,9 +957,10 @@ extension CameraModel {
 
     fileprivate func zoomFinish() {
         zoomBurstOn = false
+        DispatchQueue.main.async { self.updateMotionNeed() }
         Sounds.shared.nightEnd()
         guard let acc = nightAcc, let ref = nightRef else {
-            DispatchQueue.main.async { self.busy = false; self.progress = 0 }
+            DispatchQueue.main.async { self.busy = false; self.progress = 0; self.processing = false }
             return
         }
         let total = zoomTotal, soft = max(zoomSoft, 1), o = nightO
@@ -933,7 +980,7 @@ extension CameraModel {
         Task {
             let out = await self.reconstruct(img, total: total)
             self.savePNG(self.mirror(out.oriented(forExifOrientation: o)))
-            await MainActor.run { self.busy = false; self.progress = 0 }
+            await MainActor.run { self.busy = false; self.progress = 0; self.processing = false }
         }
     }
 
