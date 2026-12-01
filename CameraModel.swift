@@ -1322,6 +1322,67 @@ extension CameraModel {
                        bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 
+    // Make a tile's colour and brightness agree with its own input (per channel mean, gentle contrast match),
+    // so neighbouring tiles line up instead of showing a grid
+    fileprivate func matchTone(_ b: [UInt8], to ib: CVPixelBuffer, _ w: Int, _ h: Int) -> [UInt8] {
+        guard CVPixelBufferGetPixelFormatType(ib) == kCVPixelFormatType_32BGRA else { return b }
+        var mi = [Double](repeating: 0, count: 3), si = [Double](repeating: 0, count: 3)
+        var ni = 0.0
+        CVPixelBufferLockBaseAddress(ib, .readOnly)
+        if let base = CVPixelBufferGetBaseAddress(ib) {
+            let iw = CVPixelBufferGetWidth(ib), ih = CVPixelBufferGetHeight(ib), bpr = CVPixelBufferGetBytesPerRow(ib)
+            let p = base.assumingMemoryBound(to: UInt8.self)
+            var y = 0
+            while y < ih {
+                var x = 0
+                while x < iw {
+                    let i = y * bpr + x * 4
+                    for c in 0..<3 { let v = Double(p[i + c]); mi[c] += v; si[c] += v * v }
+                    ni += 1
+                    x += 2
+                }
+                y += 2
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(ib, .readOnly)
+        guard ni > 0 else { return b }
+
+        var mo = [Double](repeating: 0, count: 3), so = [Double](repeating: 0, count: 3)
+        var no = 0.0
+        var y = 0
+        while y < h {
+            var x = 0
+            while x < w {
+                let i = (y * w + x) * 4
+                for c in 0..<3 { let v = Double(b[i + c]); mo[c] += v; so[c] += v * v }
+                no += 1
+                x += 8
+            }
+            y += 8
+        }
+        guard no > 0 else { return b }
+
+        var lut = [[UInt8]](repeating: [UInt8](repeating: 0, count: 256), count: 3)
+        for c in 0..<3 {
+            let meanI = mi[c] / ni, meanO = mo[c] / no
+            let stdI = max(si[c] / ni - meanI * meanI, 1e-6).squareRoot()
+            let stdO = max(so[c] / no - meanO * meanO, 1e-6).squareRoot()
+            let k = min(max(stdI / stdO, 0.8), 1.25)
+            for v in 0..<256 {
+                lut[c][v] = UInt8(min(max((Double(v) - meanO) * k + meanI, 0), 255))
+            }
+        }
+        var out = b
+        var i = 0
+        while i < out.count {
+            out[i] = lut[0][Int(b[i])]
+            out[i + 1] = lut[1][Int(b[i + 1])]
+            out[i + 2] = lut[2][Int(b[i + 2])]
+            i += 4
+        }
+        return out
+    }
+
     fileprivate func esrganPass(_ img: CIImage, model: MLModel, maxTiles: Int, bad: inout Int) -> CIImage? {
         let md = model.modelDescription
         var inName = "", outName = ""
@@ -1370,7 +1431,7 @@ extension CameraModel {
         let base = img.clampedToExtent()
         let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
         func broken(_ i: (mean: Double, black: Double), _ o: (mean: Double, black: Double)) -> Bool {
-            (o.black > 0.2 && i.black < 0.05) || (i.mean > 20 && o.mean < i.mean * 0.5)
+            (o.black > 0.25 && i.black < 0.05) || (i.mean > 30 && o.mean < i.mean * 0.15)
         }
         var result = CIImage.empty()
         for ty in ys {
@@ -1392,9 +1453,9 @@ extension CameraModel {
                         guard let oa = out.featureValue(for: outName)?.multiArrayValue else {
                             esrganWhy = "model returned no array"; return nil
                         }
-                        let bytes = arrayToBGRA(oa, T * S, TH * S)
-                        if let i = lumaStats(ib), let o = byteStats(bytes, T * S, TH * S), !broken(i, o),
-                           let cg = cgImage(fromBGRA: bytes, T * S, TH * S, srgb) {
+                        let raw = arrayToBGRA(oa, T * S, TH * S)
+                        if let i = lumaStats(ib), let o = byteStats(raw, T * S, TH * S), !broken(i, o),
+                           let cg = cgImage(fromBGRA: matchTone(raw, to: ib, T * S, TH * S), T * S, TH * S, srgb) {
                             tile = CIImage(cgImage: cg)
                         }
                     } else {
