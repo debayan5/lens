@@ -18,18 +18,18 @@
       "tintColor": "FFCC00",
       "beta": false,
       "screenshotURLs": [],
-      "version": "1.11.0",
+      "version": "1.11.1",
       "versionDate": "2026-12-01",
-      "versionDescription": "- AI zoom now uses 4x-UltraSharp instead of Real-ESRGAN x4plus. The burst, merge, 20% plain-upscale mix and Apple fallback are unchanged.\n- The model works on smaller 256 px tiles, so a photo is processed in more, quicker tiles.\n- The model is downloaded and bundled when the app is built. It is licensed CC BY-NC-SA 4.0 (non-commercial, share-alike); its license and attribution ship inside the app.",
-      "size": 31615272,
-      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.11.0/Lens.ipa",
+      "versionDescription": "- Fixed: dark bands and a visible grid in AI zoom photos. Tiles that came back with a different brightness were being replaced with plain upscaling, which looked darker and softer next to the AI tiles.\n- Each AI tile is now colour- and brightness-matched to its own input before stitching, and a tile is only replaced when it is almost entirely black.",
+      "size": 31616481,
+      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.11.1/Lens.ipa",
       "versions": [
         {
-          "version": "1.11.0",
+          "version": "1.11.1",
           "date": "2026-12-01",
-          "size": 31615272,
-          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.11.0/Lens.ipa",
-          "localizedDescription": "- AI zoom now uses 4x-UltraSharp instead of Real-ESRGAN x4plus. The burst, merge, 20% plain-upscale mix and Apple fallback are unchanged.\n- The model works on smaller 256 px tiles, so a photo is processed in more, quicker tiles.\n- The model is downloaded and bundled when the app is built. It is licensed CC BY-NC-SA 4.0 (non-commercial, share-alike); its license and attribution ship inside the app.",
+          "size": 31616481,
+          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.11.1/Lens.ipa",
+          "localizedDescription": "- Fixed: dark bands and a visible grid in AI zoom photos. Tiles that came back with a different brightness were being replaced with plain upscaling, which looked darker and softer next to the AI tiles.\n- Each AI tile is now colour- and brightness-matched to its own input before stitching, and a tile is only replaced when it is almost entirely black.",
           "minOSVersion": "16.0"
         }
       ]
