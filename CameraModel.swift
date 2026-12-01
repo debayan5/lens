@@ -1158,12 +1158,12 @@ extension CameraModel {
 }
 #endif
 
-// MARK: Real-ESRGAN x4plus (Core ML, bundled at build time)
+// MARK: Super-resolution model: 4x-UltraSharp (Core ML, bundled at build time)
 
 extension CameraModel {
     fileprivate func loadESRGAN(units: MLComputeUnits) -> MLModel? {
         if let m = esrgan, esrganUnits == units { return m }
-        guard let url = Bundle.main.url(forResource: "RealESRGAN_x4plus", withExtension: "mlmodelc") else {
+        guard let url = Bundle.main.url(forResource: "RealESRGAN-UltraSharp", withExtension: "mlmodelc") else {
             esrganWhy = "model is not in this build"
             return nil
         }
@@ -1201,7 +1201,7 @@ extension CameraModel {
         return nil
     }
 
-    // Average brightness and share of near-black pixels, sampled sparsely (also forces the buffer to be read coherently)
+    // Sparse brightness statistics (mean, share of near-black pixels)
     fileprivate func lumaStats(_ pb: CVPixelBuffer) -> (mean: Double, black: Double)? {
         guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return nil }
         CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -1226,7 +1226,25 @@ extension CameraModel {
         return n > 0 ? (sum / n, black / n) : nil
     }
 
-    // Copy the model's output into memory we own and ignore its alpha channel (it can come back as 0)
+    fileprivate func byteStats(_ b: [UInt8], _ w: Int, _ h: Int) -> (mean: Double, black: Double)? {
+        var sum = 0.0, black = 0.0, n = 0.0
+        var y = 0
+        while y < h {
+            var x = 0
+            while x < w {
+                let i = (y * w + x) * 4
+                let l = 0.114 * Double(b[i]) + 0.587 * Double(b[i + 1]) + 0.299 * Double(b[i + 2])
+                sum += l
+                if l < 6 { black += 1 }
+                n += 1
+                x += 16
+            }
+            y += 16
+        }
+        return n > 0 ? (sum / n, black / n) : nil
+    }
+
+    // Copy the model's image output into memory we own and ignore its alpha channel
     fileprivate func opaqueCopy(_ pb: CVPixelBuffer, _ space: CGColorSpace) -> CGImage? {
         guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return nil }
         CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -1243,18 +1261,98 @@ extension CameraModel {
         return dst.makeImage()
     }
 
+    // MARK: multi-array input/output (this model takes a [1, 3, H, W] array of 0...1 values, not an image)
+
+    fileprivate func writeArray<F: BinaryFloatingPoint>(_ ptr: UnsafeMutablePointer<F>, _ st: [Int],
+                                                        _ p: UnsafePointer<UInt8>, _ bpr: Int, _ w: Int, _ h: Int) {
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = y * bpr + x * 4, o = y * st[2] + x * st[3]
+                ptr[o] = F(Float(p[i + 2]) / 255)
+                ptr[o + st[1]] = F(Float(p[i + 1]) / 255)
+                ptr[o + 2 * st[1]] = F(Float(p[i]) / 255)
+            }
+        }
+    }
+
+    fileprivate func fillArray(_ a: MLMultiArray, from pb: CVPixelBuffer, _ w: Int, _ h: Int) {
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return }
+        let bpr = CVPixelBufferGetBytesPerRow(pb)
+        let p = UnsafePointer(base.assumingMemoryBound(to: UInt8.self))
+        let st = a.strides.map { $0.intValue }
+        switch a.dataType {
+        case .float16: writeArray(a.dataPointer.assumingMemoryBound(to: Float16.self), st, p, bpr, w, h)
+        case .double: writeArray(a.dataPointer.assumingMemoryBound(to: Double.self), st, p, bpr, w, h)
+        default: writeArray(a.dataPointer.assumingMemoryBound(to: Float.self), st, p, bpr, w, h)
+        }
+    }
+
+    fileprivate func readArray<F: BinaryFloatingPoint>(_ ptr: UnsafePointer<F>, _ st: [Int], _ w: Int, _ h: Int) -> [UInt8] {
+        func c(_ v: F) -> UInt8 {
+            let f = Float(v)
+            return f.isNaN ? 0 : UInt8(min(max(f, 0), 1) * 255)
+        }
+        var out = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let o = y * st[2] + x * st[3], i = (y * w + x) * 4
+                out[i + 2] = c(ptr[o])
+                out[i + 1] = c(ptr[o + st[1]])
+                out[i] = c(ptr[o + 2 * st[1]])
+            }
+        }
+        return out
+    }
+
+    fileprivate func arrayToBGRA(_ a: MLMultiArray, _ w: Int, _ h: Int) -> [UInt8] {
+        let st = a.strides.map { $0.intValue }
+        switch a.dataType {
+        case .float16: return readArray(UnsafePointer(a.dataPointer.assumingMemoryBound(to: Float16.self)), st, w, h)
+        case .double: return readArray(UnsafePointer(a.dataPointer.assumingMemoryBound(to: Double.self)), st, w, h)
+        default: return readArray(UnsafePointer(a.dataPointer.assumingMemoryBound(to: Float.self)), st, w, h)
+        }
+    }
+
+    fileprivate func cgImage(fromBGRA bytes: [UInt8], _ w: Int, _ h: Int, _ space: CGColorSpace) -> CGImage? {
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        let info = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue)
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: space,
+                       bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
     fileprivate func esrganPass(_ img: CIImage, model: MLModel, maxTiles: Int, bad: inout Int) -> CIImage? {
         let md = model.modelDescription
-        guard let inName = md.inputDescriptionsByName.first(where: { $0.value.type == .image })?.key,
-              let outName = md.outputDescriptionsByName.first(where: { $0.value.type == .image })?.key,
-              let inC = md.inputDescriptionsByName[inName]?.imageConstraint,
-              let outC = md.outputDescriptionsByName[outName]?.imageConstraint,
-              inC.pixelsWide > 0, inC.pixelsHigh > 0 else { esrganWhy = "unexpected model format"; return nil }
-        let T = inC.pixelsWide, TH = inC.pixelsHigh
-        let S = max(outC.pixelsWide / T, 1)
+        var inName = "", outName = ""
+        var T = 0, TH = 0, S = 1
+        var inFmt: OSType = kCVPixelFormatType_32BGRA
+        var arrayIO = false
+        var inType = MLMultiArrayDataType.float32
+        if let e = md.inputDescriptionsByName.first(where: { $0.value.type == .image }),
+           let o = md.outputDescriptionsByName.first(where: { $0.value.type == .image }),
+           let ic = e.value.imageConstraint, let oc = o.value.imageConstraint, ic.pixelsWide > 0 {
+            inName = e.key; outName = o.key
+            T = ic.pixelsWide; TH = ic.pixelsHigh
+            S = max(oc.pixelsWide / T, 1)
+            inFmt = ic.pixelFormatType
+        } else if let e = md.inputDescriptionsByName.first(where: { $0.value.type == .multiArray }),
+                  let o = md.outputDescriptionsByName.first(where: { $0.value.type == .multiArray }),
+                  let ic = e.value.multiArrayConstraint, let oc = o.value.multiArrayConstraint,
+                  ic.shape.count == 4, oc.shape.count == 4 {
+            arrayIO = true
+            inName = e.key; outName = o.key
+            TH = ic.shape[2].intValue; T = ic.shape[3].intValue
+            S = max(oc.shape[3].intValue / max(T, 1), 1)
+            inType = ic.dataType
+        } else {
+            esrganWhy = "unexpected model format"
+            return nil
+        }
+        guard T > 0, TH > 0 else { esrganWhy = "unexpected tile size"; return nil }
+
         let W = Int(img.extent.width.rounded()), H = Int(img.extent.height.rounded())
         let m = 24                                     // overlap margin that is thrown away at tile seams
-
         func starts(_ n: Int, _ t: Int) -> [Int] {
             var s = [0]
             while let last = s.last, last + t < n {
@@ -1265,49 +1363,67 @@ extension CameraModel {
             return s
         }
         let xs = starts(W, T), ys = starts(H, TH)
-        guard xs.count * ys.count <= maxTiles else { esrganWhy = "too many tiles"; return nil }
+        let limit = max(1, maxTiles * 512 * 512 / (T * TH))       // the budget is counted in 512 px tiles
+        guard xs.count * ys.count <= limit else { esrganWhy = "too many tiles"; return nil }
 
         let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? cs
         let base = img.clampedToExtent()
         let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
+        func broken(_ i: (mean: Double, black: Double), _ o: (mean: Double, black: Double)) -> Bool {
+            (o.black > 0.2 && i.black < 0.05) || (i.mean > 20 && o.mean < i.mean * 0.5)
+        }
         var result = CIImage.empty()
         for ty in ys {
             for tx in xs {
                 var inBuf: CVPixelBuffer?
-                CVPixelBufferCreate(kCFAllocatorDefault, T, TH, inC.pixelFormatType, attrs as CFDictionary, &inBuf)
+                CVPixelBufferCreate(kCFAllocatorDefault, T, TH, arrayIO ? kCVPixelFormatType_32BGRA : inFmt,
+                                    attrs as CFDictionary, &inBuf)
                 guard let ib = inBuf else { esrganWhy = "could not allocate a tile"; return nil }
                 let rect = CGRect(x: tx, y: ty, width: T, height: TH)
                 ctx.render(base.cropped(to: rect), to: ib, bounds: rect, colorSpace: srgb)
+                var tile: CIImage?
                 do {
-                    let provider = try MLDictionaryFeatureProvider(dictionary: [inName: MLFeatureValue(pixelBuffer: ib)])
-                    let out = try model.prediction(from: provider)
-                    guard let ob = out.featureValue(for: outName)?.imageBufferValue else {
-                        esrganWhy = "model returned no image"; return nil
-                    }
-                    // Is this tile usable? A broken tile is mostly black while its input is not.
-                    var tile: CIImage
-                    if let o = lumaStats(ob), let i = lumaStats(ib) {
-                        let broken = (o.black > 0.2 && i.black < 0.05) || (i.mean > 20 && o.mean < i.mean * 0.5)
-                        if !broken, let cg = opaqueCopy(ob, srgb) {
+                    if arrayIO {
+                        guard let arr = try? MLMultiArray(shape: [1, 3, NSNumber(value: TH), NSNumber(value: T)], dataType: inType) else {
+                            esrganWhy = "could not make the model input"; return nil
+                        }
+                        fillArray(arr, from: ib, T, TH)
+                        let out = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [inName: MLFeatureValue(multiArray: arr)]))
+                        guard let oa = out.featureValue(for: outName)?.multiArrayValue else {
+                            esrganWhy = "model returned no array"; return nil
+                        }
+                        let bytes = arrayToBGRA(oa, T * S, TH * S)
+                        if let i = lumaStats(ib), let o = byteStats(bytes, T * S, TH * S), !broken(i, o),
+                           let cg = cgImage(fromBGRA: bytes, T * S, TH * S, srgb) {
                             tile = CIImage(cgImage: cg)
-                        } else {
-                            bad += 1                       // plain 4x upscale of just this tile
-                            let src = base.cropped(to: rect)
-                                .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
-                            tile = resize(src, longSide: CGFloat(T * S))
                         }
                     } else {
-                        tile = CIImage(cvPixelBuffer: ob, options: [.colorSpace: srgb])
+                        let out = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [inName: MLFeatureValue(pixelBuffer: ib)]))
+                        guard let ob = out.featureValue(for: outName)?.imageBufferValue else {
+                            esrganWhy = "model returned no image"; return nil
+                        }
+                        if let o = lumaStats(ob), let i = lumaStats(ib) {
+                            if !broken(i, o), let cg = opaqueCopy(ob, srgb) { tile = CIImage(cgImage: cg) }
+                        } else {
+                            tile = CIImage(cvPixelBuffer: ob, options: [.colorSpace: srgb])
+                        }
                     }
-                    let x0 = tx == 0 ? 0 : tx + m, x1 = tx + T >= W ? W : tx + T - m
-                    let y0 = ty == 0 ? 0 : ty + m, y1 = ty + TH >= H ? H : ty + TH - m
-                    let crop = CGRect(x: x0 * S, y: y0 * S, width: (x1 - x0) * S, height: (y1 - y0) * S)
-                    tile = tile.transformed(by: CGAffineTransform(translationX: CGFloat(tx * S), y: CGFloat(ty * S)))
-                    result = tile.cropped(to: crop).composited(over: result)
                 } catch {
                     esrganWhy = "prediction failed: \(error.localizedDescription)"
                     return nil
                 }
+                if tile == nil {                          // broken tile: plain upscale of just this tile
+                    bad += 1
+                    let src = base.cropped(to: rect)
+                        .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+                    tile = resize(src, longSide: CGFloat(max(T, TH) * S))
+                }
+                guard let placed = tile else { return nil }
+                let x0 = tx == 0 ? 0 : tx + m, x1 = tx + T >= W ? W : tx + T - m
+                let y0 = ty == 0 ? 0 : ty + m, y1 = ty + TH >= H ? H : ty + TH - m
+                let crop = CGRect(x: x0 * S, y: y0 * S, width: (x1 - x0) * S, height: (y1 - y0) * S)
+                result = placed.transformed(by: CGAffineTransform(translationX: CGFloat(tx * S), y: CGFloat(ty * S)))
+                    .cropped(to: crop).composited(over: result)
             }
         }
         return result.cropped(to: CGRect(x: 0, y: 0, width: W * S, height: H * S))
