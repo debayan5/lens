@@ -5,27 +5,16 @@ import AVKit
 final class PreviewUIView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
     var pv: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-    let live = CALayer()
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        live.contentsGravity = .resizeAspectFill
-        live.masksToBounds = true
-        live.isHidden = true
-        layer.addSublayer(live)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func layoutSubviews() { super.layoutSubviews(); live.frame = bounds }
 }
 
 struct Preview: UIViewRepresentable {
-    @ObservedObject var model: CameraModel
+    let model: CameraModel
     func makeUIView(context: Context) -> PreviewUIView {
         let v = PreviewUIView()
         v.backgroundColor = .black
         v.pv.session = model.session
         v.pv.videoGravity = .resizeAspectFill
         model.previewLayer = v.pv
-        model.liveLayer = v.live
         if #available(iOS 17.2, *) {          // volume buttons (and Camera Control) take the photo
             let m = model
             let i = AVCaptureEventInteraction { [weak m] event in
@@ -37,7 +26,6 @@ struct Preview: UIViewRepresentable {
     }
     func updateUIView(_ v: PreviewUIView, context: Context) {
         if v.pv.session == nil { v.pv.session = model.session }
-        v.live.isHidden = !model.portraitLive
     }
 }
 
@@ -55,6 +43,8 @@ struct ContentView: View {
     @State private var pinching = false
     @State private var flipAngle = 0.0
     @State private var flipCover = 0.0
+    @State private var showSettings = false
+    @State private var showGallery = false
     private let accent = Color(red: 1.0, green: 0.8, blue: 0.0)
 
     var body: some View {
@@ -64,7 +54,6 @@ struct ContentView: View {
                 topBar.frame(height: 56)
                 viewfinder
                 Spacer(minLength: 0)
-                if m.mode == .portrait { blurSlider.padding(.horizontal, 28).padding(.bottom, 12) }
                 modeSelector.padding(.bottom, 16)
                 bottomBar.padding(.bottom, 20)
             }
@@ -76,6 +65,8 @@ struct ContentView: View {
         .onAppear { m.start() }
         .statusBarHidden()
         .sheet(isPresented: Binding(get: { m.whatsNew != nil }, set: { if !$0 { m.dismissWhatsNew() } })) { whatsNewSheet }
+        .sheet(isPresented: $showSettings) { SettingsView(m: m) }
+        .fullScreenCover(isPresented: $showGallery) { GalleryView() }
     }
 
     // MARK: Viewfinder
@@ -95,9 +86,17 @@ struct ContentView: View {
                     .onEnded { _ in pinching = false })
 
             Rectangle().fill(.regularMaterial).opacity(flipCover).allowsHitTesting(false)
+            if let r = m.faceRect, m.faceFocusOn, m.mode != .video {
+                RoundedRectangle(cornerRadius: 6).stroke(accent.opacity(0.85), lineWidth: 1.5)
+                    .frame(width: r.width, height: r.height).position(x: r.midX, y: r.midY).allowsHitTesting(false)
+                if let e = m.eyePoint {
+                    Circle().stroke(accent, lineWidth: 1.5).frame(width: 14, height: 14).position(e).allowsHitTesting(false)
+                }
+            }
             if let p = m.focusPoint {
                 Rectangle().stroke(accent, lineWidth: 1.5)
                     .frame(width: 74, height: 74).position(p).allowsHitTesting(false)
+                exposureControl(at: p)
             }
             if m.countdown > 0 {
                 Text("\(m.countdown)")
@@ -108,6 +107,16 @@ struct ContentView: View {
             VStack {
                 if !m.toast.isEmpty { badge(m.toast).padding(.top, 10) }
                 if m.showZoom { badge(String(format: "%.1f×", m.displayZoom)).padding(.top, 10) }
+                if m.recording {
+                    HStack(spacing: 6) {
+                        Circle().fill(Color.red).frame(width: 8, height: 8)
+                        Text(String(format: "%d:%02d", m.recordSeconds / 60, m.recordSeconds % 60))
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 8)
+                }
                 if m.displayZoom >= 5 && m.mode == .photo && !m.isFront {
                     HStack(spacing: 5) {
                         Circle().fill(m.shaky ? Color.orange : Color.green).frame(width: 7, height: 7)
@@ -121,6 +130,11 @@ struct ContentView: View {
                 if m.busy && m.mode == .night { badge("Hold still…").padding(.bottom, 8) }
                 if m.waiting { badge("Hold steady… tap to cancel").padding(.bottom, 8) }
                 if m.processing { badge("Processing…").padding(.bottom, 8) }
+                if m.locked { badge("AE/AF LOCK").padding(.bottom, 8) }
+                if m.darkScene && m.mode == .photo {
+                    Button { m.setMode(.night) } label: { badge("Dark scene: try LOW LIGHT") }.padding(.bottom, 8)
+                }
+                if m.mode == .night && m.tripodReady { badge("Tripod detected: longer exposure").padding(.bottom, 8) }
                 if m.mode == .portrait && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
                 lensChips.padding(.bottom, 10)
             }
@@ -167,30 +181,34 @@ struct ContentView: View {
 
     var topBar: some View {
         HStack(spacing: 8) {
-            if m.mode != .night && (m.isFront || m.mode == .photo) {
+            if m.mode != .night && m.mode != .video && (m.isFront || m.mode == .photo) {
                 Button { m.cycleFlash() } label: {
                     Image(systemName: flashIcon).font(.system(size: 18, weight: .semibold))
                         .foregroundColor(m.flash == .off ? .white : accent)
                 }
             }
-            Button { m.cycleTimer() } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "timer").font(.system(size: 18, weight: .semibold))
-                    if m.timer > 0 { Text("\(m.timer)s").font(.system(size: 12, weight: .bold)) }
+            if m.mode != .video {
+                Button { m.cycleTimer() } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "timer").font(.system(size: 18, weight: .semibold))
+                        if m.timer > 0 { Text("\(m.timer)s").font(.system(size: 12, weight: .bold)) }
+                    }
+                    .foregroundColor(m.timer > 0 ? accent : .white)
+                    .padding(.leading, 6)
                 }
-                .foregroundColor(m.timer > 0 ? accent : .white)
-                .padding(.leading, 6)
+            }
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape").font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.white).padding(.leading, 6)
             }
             if m.mode == .night { Image(systemName: "moon.fill").foregroundColor(accent) }
             Spacer()
-            if m.isFront {
-                pill("Mirror", on: m.mirrorSelfie) { m.mirrorSelfie.toggle() }
-            }
             if m.mode == .photo {
                 pill(m.rawMode ? "RAW" : (m.appleProc ? "HEIC" : "PNG"), on: m.rawMode) { m.toggleRaw() }
                 pill("APPLE", on: m.appleProc) { m.toggleApple() }
+                pill("HDR", on: m.hdrOn) { m.hdrOn.toggle() }
             }
-            pill("STEADY", on: m.steady) { m.steady.toggle() }
+            if m.mode != .video { pill("STEADY", on: m.steady) { m.steady.toggle() } }
         }
         .padding(.horizontal, 20)
     }
@@ -250,7 +268,7 @@ struct ContentView: View {
 
     func animatedFlip() {
         guard !m.busy, m.countdown == 0 else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptic.impact(.light)
         withAnimation(.easeIn(duration: 0.2)) { flipAngle = 90; flipCover = 1 }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             m.flip()
@@ -261,12 +279,27 @@ struct ContentView: View {
         }
     }
 
-    var blurSlider: some View {
-        HStack(spacing: 10) {
-            Text("LOW").font(.system(size: 10, weight: .bold)).foregroundColor(.white.opacity(0.7))
-            Slider(value: $m.blurLevel, in: 0...1).tint(accent)
-            Text("HIGH").font(.system(size: 10, weight: .bold)).foregroundColor(.white.opacity(0.7))
+    func exposureControl(at p: CGPoint) -> some View {
+        let right = p.x < UIScreen.main.bounds.width * 0.62
+        return HStack(spacing: 4) {
+            Button { m.locked ? m.unlockAEAF() : m.lockAEAF() } label: {
+                Image(systemName: m.locked ? "lock.fill" : "lock.open")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(m.locked ? .black : accent)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(m.locked ? accent : Color.black.opacity(0.45)))
+            }
+            VStack(spacing: 4) {
+                Image(systemName: "sun.max.fill").font(.system(size: 13)).foregroundColor(accent)
+                Slider(value: Binding(get: { Double(m.exposureBias) },
+                                      set: { m.exposureBias = Float($0); m.extendFocusBox() }), in: -2...2)
+                    .tint(accent)
+                    .frame(width: 100)
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 28, height: 100)
+            }
         }
+        .position(x: right ? p.x + 82 : p.x - 82, y: p.y)
     }
 
     var modeSelector: some View {
@@ -283,9 +316,7 @@ struct ContentView: View {
 
     var bottomBar: some View {
         HStack {
-            Button {
-                if let u = URL(string: "photos-redirect://") { UIApplication.shared.open(u) }
-            } label: {
+            Button { showGallery = true } label: {
                 Group {
                     if let t = m.thumb {
                         Image(uiImage: t).resizable().scaledToFill()
@@ -301,7 +332,13 @@ struct ContentView: View {
             Button { m.capture() } label: {
                 ZStack {
                     Circle().stroke(Color.white, lineWidth: 4).frame(width: 78, height: 78)
-                    Circle().fill(Color.white).frame(width: 64, height: 64).opacity(m.busy ? 0.35 : 1)
+                    if m.mode == .video {
+                        RoundedRectangle(cornerRadius: m.recording ? 8 : 32).fill(Color.red)
+                            .frame(width: m.recording ? 30 : 64, height: m.recording ? 30 : 64)
+                            .animation(.easeInOut(duration: 0.2), value: m.recording)
+                    } else {
+                        Circle().fill(Color.white).frame(width: 64, height: 64).opacity(m.busy ? 0.35 : 1)
+                    }
                     if m.busy {
                         Circle().trim(from: 0, to: m.progress)
                             .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))

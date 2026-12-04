@@ -8,7 +8,7 @@ import CoreMotion
 import VideoToolbox
 import CoreML
 
-enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT" }
+enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", video = "VIDEO" }
 
 struct WhatsNew { let version: String; let changes: [String] }
 
@@ -26,7 +26,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var current: AVCaptureDevice?
     @Published var mode: CamMode = .photo
     @Published var rawMode = false
-    @Published var mirrorSelfie = true
+    @Published var mirrorSelfie = true { didSet { UserDefaults.standard.set(mirrorSelfie, forKey: "mirrorSelfie") } }
     @Published var flash: AVCaptureDevice.FlashMode = .off
     @Published var screenFlash = false
     @Published var depthOK = true
@@ -46,17 +46,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var nightRef: CIImage?
     private var nightCount = 0
     private var nightO: Int32 = 6
-    private let nightFrames = 8
+    private var nightFrames = 8
     private let aperture: Double = 2.8   // portrait blur: lower = stronger
     private var origBrightness: CGFloat = 0.5
     private var captureApple = false
     private let motion = CMMotionManager()
-    private let videoOut = AVCaptureVideoDataOutput()
-    private let depthOut = AVCaptureDepthDataOutput()
-    private var sync: AVCaptureDataOutputSynchronizer?
-    private let previewQueue = DispatchQueue(label: "lens.preview")
-    weak var liveLayer: CALayer?
-    @Published var portraitLive = false
     @Published var showZoom = false
     private var zoomToken = 0
     @Published var whatsNew: WhatsNew?
@@ -86,8 +80,49 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var esrganWhy = ""
     private var volObs: NSKeyValueObservation?
     private var lastButton = Date.distantPast
-    private var blurFactor = 0.017
-    @Published var blurLevel: Double = 0.5 { didSet { blurFactor = 0.004 + blurLevel * 0.026 } }
+    // 1.12 features
+    private let metaOut = AVCaptureMetadataOutput()
+    private let movieOut = AVCaptureMovieFileOutput()
+    @Published var exposureBias: Float = 0 { didSet { applyBias() } }
+    @Published var locked = false
+    @Published var faceRect: CGRect?
+    @Published var eyePoint: CGPoint?
+    @Published var darkScene = false
+    @Published var tripodReady = false
+    @Published var recording = false
+    @Published var recordSeconds = 0
+    @Published var hdrOn = false { didSet { UserDefaults.standard.set(hdrOn, forKey: "hdrOn") } }
+    @Published var soundsOn = true { didSet { UserDefaults.standard.set(soundsOn, forKey: "soundsOn") } }
+    @Published var hapticsOn = true { didSet { UserDefaults.standard.set(hapticsOn, forKey: "hapticsOn") } }
+    @Published var faceFocusOn = true { didSet { UserDefaults.standard.set(faceFocusOn, forKey: "faceFocusOn") } }
+    @Published var lowLightHintOn = true { didSet { UserDefaults.standard.set(lowLightHintOn, forKey: "lowLightHintOn") } }
+    @Published var superZoomStart: Double = 5 { didSet { UserDefaults.standard.set(superZoomStart, forKey: "superZoomStart") } }
+    @Published var videoFPS: Int = 60 { didSet { UserDefaults.standard.set(videoFPS, forKey: "videoFPS"); if mode == .video { reselect() } } }
+    private var manualUntil = Date.distantPast
+    private var lastFaceFocus = Date.distantPast
+    private var focusToken = 0
+    private var sceneTimer: Timer?
+    private var stillTicks = 0
+    private var nightTripod = false
+    private var recTimer: Timer?
+    private var hdrBurstOn = false
+    private var hdrIndex = 0
+    private var hdrFrames: [CIImage] = []
+    private var hdrO: Int32 = 6
+    private let hdrDeltas: [Float] = [-2, 0, 2]
+
+    override init() {
+        super.init()
+        let d = UserDefaults.standard
+        mirrorSelfie = d.object(forKey: "mirrorSelfie") as? Bool ?? true
+        hdrOn = d.object(forKey: "hdrOn") as? Bool ?? false
+        soundsOn = d.object(forKey: "soundsOn") as? Bool ?? true
+        hapticsOn = d.object(forKey: "hapticsOn") as? Bool ?? true
+        faceFocusOn = d.object(forKey: "faceFocusOn") as? Bool ?? true
+        lowLightHintOn = d.object(forKey: "lowLightHintOn") as? Bool ?? true
+        superZoomStart = d.object(forKey: "superZoomStart") as? Double ?? 5
+        videoFPS = d.object(forKey: "videoFPS") as? Int ?? 60
+    }
     private var lastFocusNorm = CGPoint(x: 0.5, y: 0.5)
 
     var isFront: Bool { current?.position == .front }
@@ -98,6 +133,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         watchVolume()
         checkWhatsNew()
         prepareAI()
+        startSceneWatch()
         AVCaptureDevice.requestAccess(for: .video) { ok in
             guard ok else { return }
             let found = AVCaptureDevice.DiscoverySession(
@@ -160,9 +196,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         current = d
         zoom = z
         let portrait = mode == .portrait
-        let fast = !rawMode && !appleProc && mode != .portrait      // 60 fps viewfinder when possible
-        let bias: Float = rawMode ? -1.0 : 0          // protect highlights in RAW
+        let video = mode == .video
+        let mirrorNow = mirrorSelfie
+        let vfps = videoFPS
+        let fast = !rawMode && !appleProc && mode != .portrait && mode != .video      // 60 fps viewfinder when possible
+        let bias: Float = (rawMode ? -1.0 : 0) + exposureBias    // protect highlights in RAW, plus the exposure slider
         queue.async {
+            self.output.isPortraitEffectsMatteDeliveryEnabled = false
             self.output.isDepthDataDeliveryEnabled = false
             self.session.beginConfiguration()
             self.session.sessionPreset = .photo
@@ -173,11 +213,39 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             if !self.session.outputs.contains(self.output), self.session.canAddOutput(self.output) {
                 self.session.addOutput(self.output)
             }
+            if !self.session.outputs.contains(self.metaOut), self.session.canAddOutput(self.metaOut) {
+                self.session.addOutput(self.metaOut)
+            }
+            if video {
+                if let mic = AVCaptureDevice.default(for: .audio), let ai = try? AVCaptureDeviceInput(device: mic),
+                   self.session.canAddInput(ai) { self.session.addInput(ai) }
+                if !self.session.outputs.contains(self.movieOut), self.session.canAddOutput(self.movieOut) {
+                    self.session.addOutput(self.movieOut)
+                }
+            } else if self.session.outputs.contains(self.movieOut) {
+                self.session.removeOutput(self.movieOut)
+            }
             self.session.commitConfiguration()
             self.device = d
             self.output.maxPhotoQualityPrioritization = .quality
+            if self.metaOut.availableMetadataObjectTypes.contains(.face) {
+                self.metaOut.setMetadataObjectsDelegate(self, queue: .main)
+                self.metaOut.metadataObjectTypes = [.face]
+            }
+            if video, let c = self.movieOut.connection(with: .video) {
+                if c.isVideoStabilizationSupported { c.preferredVideoStabilizationMode = .cinematic }
+                if c.isVideoOrientationSupported { c.videoOrientation = .portrait }
+                if c.isVideoMirroringSupported {
+                    c.automaticallyAdjustsVideoMirroring = false
+                    c.isVideoMirrored = d.position == .front && mirrorNow
+                }
+                if self.movieOut.availableVideoCodecTypes.contains(.hevc) {
+                    self.movieOut.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.hevc], for: c)
+                }
+            }
             try? d.lockForConfiguration()
             let fpsNow = fast ? self.use60(d) : 30
+            if video { self.useVideoFormat(d, fps: vfps) }
             let depthNow = portrait ? self.useDepth(d) : false
             if let md = d.activeFormat.supportedMaxPhotoDimensions.max(by: { $0.width < $1.width }) {
                 self.output.maxPhotoDimensions = md
@@ -191,7 +259,6 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             let softNow = max(1, z / dz)
             d.setExposureTargetBias(min(max(bias, d.minExposureTargetBias), d.maxExposureTargetBias))
             d.unlockForConfiguration()
-            self.configureLive(portrait && depthNow, front: d.position == .front)
             if !self.session.isRunning { self.session.startRunning() }
             DispatchQueue.main.async {
                 self.previewLayer?.session = self.session
@@ -199,6 +266,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 self.fps = fpsNow
                 self.softScale = softNow
                 self.updateMotionNeed()
+                self.faceRect = nil; self.eyePoint = nil; self.locked = false
+                self.applyBias()
                 if let c = self.previewLayer?.connection, c.isVideoStabilizationSupported {
                     c.preferredVideoStabilizationMode = .auto      // steadier viewfinder at high zoom
                 }
@@ -253,37 +322,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             output.maxPhotoDimensions = md
         }
         output.isDepthDataDeliveryEnabled = output.isDepthDataDeliverySupported
+        if output.isDepthDataDeliveryEnabled {
+            output.isPortraitEffectsMatteDeliveryEnabled = output.isPortraitEffectsMatteDeliverySupported
+            output.enabledSemanticSegmentationMatteTypes = output.availableSemanticSegmentationMatteTypes
+        }
         return output.isDepthDataDeliveryEnabled
-    }
-
-    // Portrait live preview: video + depth frames, blurred in real time
-    private func configureLive(_ on: Bool, front: Bool) {
-        session.beginConfiguration()
-        sync = nil
-        if session.outputs.contains(videoOut) { session.removeOutput(videoOut) }
-        if session.outputs.contains(depthOut) { session.removeOutput(depthOut) }
-        var ok = false
-        if on {
-            videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-            videoOut.alwaysDiscardsLateVideoFrames = true
-            depthOut.isFilteringEnabled = true
-            depthOut.alwaysDiscardsLateDepthData = true
-            if session.canAddOutput(videoOut) { session.addOutput(videoOut) }
-            if session.canAddOutput(depthOut) { session.addOutput(depthOut) }
-            for c in [videoOut.connection(with: .video), depthOut.connection(with: .depthData)] {
-                guard let c = c else { continue }
-                if c.isVideoOrientationSupported { c.videoOrientation = .portrait }
-                if c.isVideoMirroringSupported { c.automaticallyAdjustsVideoMirroring = false; c.isVideoMirrored = front }
-            }
-            ok = session.outputs.contains(videoOut) && session.outputs.contains(depthOut)
-        }
-        session.commitConfiguration()
-        if ok {
-            let s = AVCaptureDataOutputSynchronizer(dataOutputs: [videoOut, depthOut])
-            s.setDelegate(self, queue: previewQueue)
-            sync = s
-        }
-        DispatchQueue.main.async { self.portraitLive = ok }
     }
 
     private func reselect() { if let d = current { select(d, zoom: zoom) } }
@@ -292,15 +335,20 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     func toggleApple() { appleProc.toggle(); if appleProc { rawMode = false }; reselect() }
 
     func setMode(_ m: CamMode) {
-        guard m != mode, !busy else { return }
+        guard m != mode, !busy, !recording else { return }
         mode = m
-        UISelectionFeedbackGenerator().selectionChanged()
+        Haptic.select()
         updateMotionNeed()
-        if !isFront { selectBack() } else { reselect() }
+        faceRect = nil; eyePoint = nil
+        if m == .video {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                DispatchQueue.main.async { if !self.isFront { self.selectBack() } else { self.reselect() } }
+            }
+        } else if !isFront { selectBack() } else { reselect() }
     }
 
     func flip() {
-        guard !busy else { return }
+        guard !busy, !recording else { return }
         if isFront { selectBack() }
         else if let f = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) { select(f) }
     }
@@ -335,7 +383,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     func cycleTimer() {
         timer = timer == 0 ? 3 : (timer == 3 ? 5 : (timer == 5 ? 10 : 0))
-        UISelectionFeedbackGenerator().selectionChanged()
+        Haptic.select()
     }
 
     private func startCountdown(_ done: @escaping () -> Void) {
@@ -347,7 +395,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 guard tok == self.cdToken, self.countdown > 0 else { return }
                 self.countdown -= 1
                 if self.countdown == 0 { done() } else {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Haptic.impact(.light)
                     step()
                 }
             }
@@ -408,16 +456,145 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let dp = layer.captureDevicePointConverted(fromLayerPoint: lp)
         focusPoint = p
         lastFocusNorm = CGPoint(x: lp.x / max(layer.bounds.width, 1), y: lp.y / max(layer.bounds.height, 1))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.focusPoint = nil }
+        locked = false
+        manualUntil = Date().addingTimeInterval(5)
+        extendFocusBox()
         queue.async {
             guard let d = self.device else { return }
             try? d.lockForConfiguration()
             if d.isFocusPointOfInterestSupported { d.focusPointOfInterest = dp; d.focusMode = .autoFocus }
             if d.isExposurePointOfInterestSupported {
-                d.exposurePointOfInterest = dp; d.exposureMode = .autoExpose
+                d.exposurePointOfInterest = dp; d.exposureMode = .continuousAutoExposure
             }
             d.unlockForConfiguration()
         }
+    }
+
+    // MARK: Exposure, focus lock, scene watch, tripod, video
+
+    func extendFocusBox() {
+        focusToken += 1
+        let t = focusToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { if t == self.focusToken && !self.locked { self.focusPoint = nil } }
+    }
+
+    func applyBias() {
+        let b = exposureBias
+        queue.async {
+            guard let d = self.device else { return }
+            try? d.lockForConfiguration()
+            d.setExposureTargetBias(min(max(b + (self.rawMode ? -1 : 0), d.minExposureTargetBias), d.maxExposureTargetBias))
+            d.unlockForConfiguration()
+        }
+    }
+
+    func lockAEAF() {
+        queue.async {
+            guard let d = self.device else { return }
+            try? d.lockForConfiguration()
+            if d.isFocusModeSupported(.locked) { d.focusMode = .locked }
+            if d.isExposureModeSupported(.locked) { d.exposureMode = .locked }
+            d.unlockForConfiguration()
+        }
+        locked = true
+        Haptic.impact(.medium)
+        extendFocusBox()
+    }
+
+    func unlockAEAF() {
+        queue.async {
+            guard let d = self.device else { return }
+            try? d.lockForConfiguration()
+            if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+            if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+            d.unlockForConfiguration()
+        }
+        locked = false
+        extendFocusBox()
+    }
+
+    // Focus on a point without showing the tap box (used for faces and eyes)
+    func focusDevice(atLayerPoint lp: CGPoint) {
+        guard let layer = previewLayer else { return }
+        let dp = layer.captureDevicePointConverted(fromLayerPoint: lp)
+        queue.async {
+            guard let d = self.device else { return }
+            try? d.lockForConfiguration()
+            if d.isFocusPointOfInterestSupported { d.focusPointOfInterest = dp; d.focusMode = .continuousAutoFocus }
+            if d.isExposurePointOfInterestSupported { d.exposurePointOfInterest = dp; d.exposureMode = .continuousAutoExposure }
+            d.unlockForConfiguration()
+        }
+    }
+
+    // Dark-scene hint (Photo mode) and tripod detection (Low Light mode)
+    private func startSceneWatch() {
+        guard sceneTimer == nil else { return }
+        sceneTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
+            guard let self = self, let d = self.device else { return }
+            let iso = Double(d.iso), dur = d.exposureDuration.seconds
+            let dark = self.darkScene ? (iso > 500 || dur > 1.0 / 30) : (iso > 800 || dur > 1.0 / 20)
+            let show = dark && self.mode == .photo && self.lowLightHintOn && !self.busy && !self.recording
+            if show != self.darkScene { self.darkScene = show }
+            let still = self.mode == .night && self.motionOn && self.gyroNow < 0.012 && self.accNow < 0.01
+            self.stillTicks = still ? self.stillTicks + 1 : 0
+            let ready = self.stillTicks >= 2
+            if ready != self.tripodReady { self.tripodReady = ready }
+        }
+    }
+
+    // Tripod Low Light: much longer frames (same total brightness, lower ISO), applied before the burst starts
+    private func tripodExposure(then go: @escaping () -> Void) {
+        queue.async {
+            guard let d = self.device else { go(); return }
+            let f = d.activeFormat
+            let curDur = d.exposureDuration.seconds, curISO = Double(d.iso)
+            let target = curDur * curISO
+            let newDur = min(f.maxExposureDuration.seconds, 1.0, max(curDur * 8, 0.25))
+            let newISO = Float(min(max(target / newDur, Double(f.minISO)), Double(f.maxISO)))
+            try? d.lockForConfiguration()
+            d.setExposureModeCustom(duration: CMTimeMakeWithSeconds(newDur, preferredTimescale: 1_000_000), iso: newISO) { _ in go() }
+            d.unlockForConfiguration()
+        }
+    }
+
+    private func restoreAutoExposure() {
+        queue.async {
+            guard let d = self.device else { return }
+            try? d.lockForConfiguration()
+            if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+            d.unlockForConfiguration()
+        }
+    }
+
+    // 4K video at the chosen frame rate (falls back to 4K30, then 1080p)
+    private func useVideoFormat(_ d: AVCaptureDevice, fps: Int) {
+        func pick(_ w: Int32, _ h: Int32, _ rate: Double) -> AVCaptureDevice.Format? {
+            d.formats.last { f in
+                let dim = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+                return dim.width == w && dim.height == h && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= rate }
+            }
+        }
+        var chosen: AVCaptureDevice.Format?
+        var rate = Double(fps)
+        for (w, h, r) in [(3840, 2160, Double(fps)), (3840, 2160, 30.0), (1920, 1080, Double(fps)), (1920, 1080, 30.0)] as [(Int32, Int32, Double)] {
+            if let f = pick(w, h, r) { chosen = f; rate = r; break }
+        }
+        guard let best = chosen else { return }
+        d.activeFormat = best
+        let ts = CMTimeScale(rate)
+        d.activeVideoMinFrameDuration = CMTime(value: 1, timescale: ts)
+        d.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: ts)
+    }
+
+    func toggleRecording() {
+        if movieOut.isRecording { movieOut.stopRecording(); return }
+        guard session.outputs.contains(movieOut) else { note("Video is not ready"); return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lens-\(Int(Date().timeIntervalSince1970)).mov")
+        queue.async { self.movieOut.startRecording(to: url, recordingDelegate: self) }
+        Haptic.impact(.medium)
+        recording = true
+        recordSeconds = 0
+        recTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.recordSeconds += 1 }
     }
 
     // MARK: Capture
@@ -431,13 +608,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     func capture() {
+        if mode == .video { toggleRecording(); return }
         if countdown > 0 { cancelCountdown(); return }                           // tap again to cancel the timer
         if waiting { waiting = false; updateMotionNeed(); return }                 // tap again to cancel steady wait
         guard !busy else { return }
         if timer > 0 { startCountdown { self.captureNow() } } else { captureNow() }
     }
 
-    private var needsSuperZoom: Bool { mode == .photo && !rawMode && displayZoom >= 5.0 }
+    private var needsSuperZoom: Bool { mode == .photo && !rawMode && displayZoom >= superZoomStart }
+    private var needsHDR: Bool { hdrOn && mode == .photo && !rawMode && !appleProc && !needsSuperZoom }
 
     private func captureNow() {
         if steady || needsSuperZoom { waitSteady { self.performCapture() } } else { performCapture() }
@@ -445,9 +624,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     private func performCapture() {
         if needsSuperZoom { startZoomBurst(); return }
+        if needsHDR { startHDR(); return }
         captureMode = mode
         captureApple = appleProc && mode == .photo
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Haptic.impact(.medium)
         if mode == .night { startNight(); return }
         let raw = rawMode && mode == .photo, fl = flash, m = mode
         let screen = isFront && needsFlash()
@@ -457,7 +637,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let shoot = {
             self.queue.async {
                 // Apple-processed front photos: let the camera mirror them itself (keeps Apple's processing intact)
-                self.setConnMirror(apple && mirrorSel && self.device?.position == .front)
+                self.setConnMirror((apple || m == .portrait) && mirrorSel && self.device?.position == .front)
                 let s: AVCapturePhotoSettings
                 if m == .portrait {
                     self.output.isDepthDataDeliveryEnabled = self.output.isDepthDataDeliverySupported
@@ -467,6 +647,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                     if self.output.isDepthDataDeliveryEnabled {
                         s.isDepthDataDeliveryEnabled = true
                         s.embedsDepthDataInPhoto = true
+                        if self.output.isPortraitEffectsMatteDeliveryEnabled {
+                            s.isPortraitEffectsMatteDeliveryEnabled = true
+                            s.embedsPortraitEffectsMatteInPhoto = true
+                        }
+                        s.enabledSemanticSegmentationMatteTypes = self.output.enabledSemanticSegmentationMatteTypes
                     }
                 } else if apple {
                     let codec: AVVideoCodecType = self.output.availablePhotoCodecTypes.contains(.hevc) ? .hevc : .jpeg
@@ -516,9 +701,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             if self.captureApple { self.appleSave(photo); return }
             guard let pb = photo.pixelBuffer else { self.fail(); return }
             if self.zoomBurstOn { self.zoomStep(photo, pb); return }
+            if self.hdrBurstOn { self.hdrStep(photo, pb); return }
             switch self.captureMode {
             case .night: self.nightStep(photo, pb)
-            case .portrait: break
+            case .portrait, .video: break
             case .photo: self.savePNG(self.mirror(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo))))
             }
         }
@@ -575,7 +761,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     // Keep the gyroscope running only while something needs it
     func updateMotionNeed() {
         monitorGyro = displayZoom >= 5 && mode == .photo && !isFront
-        let need = monitorGyro || waiting || zoomBurstOn
+        let need = monitorGyro || waiting || zoomBurstOn || mode == .night
         if need { startMotion() }
         else if motionOn { motion.stopDeviceMotionUpdates(); motionOn = false }
         if !monitorGyro && shaky { shaky = false }
@@ -615,21 +801,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 .transformed(by: CGAffineTransform(translationX: i.extent.width, y: 0))
     }
 
-    // MARK: Portrait (depth-mask background blur, same code as the live preview)
+    // MARK: Portrait (Apple's own depth capture, saved like the Camera app does)
 
+    // HEIC with the depth map, the portrait effects matte and the semantic mattes embedded.
+    // Photos applies the depth effect from that data.
     private func portrait(_ photo: AVCapturePhoto) {
-        guard let data = photo.fileDataRepresentation(),
-              let base = CIImage(data: data, options: [.applyOrientationProperty: true]) else { fail(); return }
-        guard let dd = photo.depthData else {
-            // no depth available: still keep the shot, saved once without blur
-            savePNG(mirror(base))
-            DispatchQueue.main.async { self.note("No depth data, saved without blur") }
-            return
-        }
-        let o = CGImagePropertyOrientation(rawValue: UInt32(orient(photo))) ?? .right
-        let map = dd.applyingExifOrientation(o)
-            .converting(toDepthDataType: kCVPixelFormatType_DisparityFloat32).depthDataMap
-        savePNG(mirror(portraitBlur(base, map, focus: lastFocusNorm)))   // only the blurred photo is saved
+        guard let data = photo.fileDataRepresentation() else { fail(); return }
+        if let img = CIImage(data: data, options: [.applyOrientationProperty: true]) { setThumb(img) }
+        if photo.depthData == nil { DispatchQueue.main.async { self.note("No depth data, saved as a normal photo") } }
+        let heic = output.availablePhotoCodecTypes.contains(.hevc)
+        save(data, uti: heic ? "public.heic" : "public.jpeg")
     }
 
     // Ask for the largest still size the active format supports (otherwise 60 fps formats default to ~2 MP)
@@ -650,10 +831,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     private func startNight() {
         busy = true; progress = 0
+        nightTripod = tripodReady                    // phone is completely still: longer frames, more of them
+        nightFrames = nightTripod ? 16 : 8
         Sounds.shared.nightStart()
         proc.async {
             self.nightAcc = nil; self.nightRef = nil; self.nightCount = 0
-            self.nightGrab()
+            if self.nightTripod { self.tripodExposure { self.nightGrab() } } else { self.nightGrab() }
         }
     }
 
@@ -697,6 +880,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     private func nightFinish() {
         Sounds.shared.nightEnd()
+        if nightTripod { nightTripod = false; restoreAutoExposure() }
         defer { DispatchQueue.main.async { self.busy = false; self.progress = 0 } }
         guard let acc = nightAcc, let ref = nightRef else { return }
         let r = ref.extent.insetBy(dx: ref.extent.width * 0.015, dy: ref.extent.height * 0.015)
@@ -742,90 +926,164 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     private func save(_ data: Data, uti: String) {
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { st in
-            guard st == .authorized || st == .limited else { return }
-            PHPhotoLibrary.shared().performChanges({
-                let opts = PHAssetResourceCreationOptions()
-                opts.uniformTypeIdentifier = uti
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: opts)
-            }) { ok, _ in
-                DispatchQueue.main.async { self.note(ok ? "Saved" : "Save failed") }
+        LensSave.asset({ req in
+            let opts = PHAssetResourceCreationOptions()
+            opts.uniformTypeIdentifier = uti
+            req.addResource(with: .photo, data: data, options: opts)
+        }, done: { ok in
+            DispatchQueue.main.async { self.note(ok ? "Saved" : "Save failed") }
+        })
+    }
+}
+
+// MARK: HDR bracket merge, face metadata, video recording
+
+extension CameraModel {
+    fileprivate func startHDR() {
+        captureMode = .photo
+        captureApple = false
+        busy = true; progress = 0
+        hdrBurstOn = true
+        Sounds.shared.shutter()
+        proc.async { self.hdrFrames = []; self.hdrIndex = 0; self.hdrNext() }
+    }
+
+    // Three shots at -2, 0 and +2 EV around the exposure slider value
+    fileprivate func hdrNext() {
+        guard hdrIndex < hdrDeltas.count else { hdrFinish(); return }
+        let bias = exposureBias + hdrDeltas[hdrIndex]
+        queue.async {
+            guard let d = self.device else { return }
+            let b = min(max(bias, d.minExposureTargetBias), d.maxExposureTargetBias)
+            try? d.lockForConfiguration()
+            d.setExposureTargetBias(b) { _ in
+                self.queue.asyncAfter(deadline: .now() + 0.35) {      // let the exposure settle
+                    self.setConnMirror(false)
+                    let s = AVCapturePhotoSettings(format: self.bgra)
+                    s.photoQualityPrioritization = .speed
+                    self.quiet(s)
+                    self.full(s)
+                    self.output.capturePhoto(with: s, delegate: self)
+                }
             }
+            d.unlockForConfiguration()
+        }
+    }
+
+    fileprivate func hdrStep(_ photo: AVCapturePhoto, _ pb: CVPixelBuffer) {
+        let f = CIImage(cvPixelBuffer: pb)
+        if hdrIndex == 1 { hdrO = orient(photo) }
+        guard let flat = flatten(f, f.extent) else { hdrBurstOn = false; fail(); return }
+        hdrFrames.append(flat)
+        hdrIndex += 1
+        let p = Double(hdrIndex) / Double(hdrDeltas.count)
+        DispatchQueue.main.async { self.progress = p }
+        hdrNext()
+    }
+
+    fileprivate func hdrFinish() {
+        hdrBurstOn = false
+        applyBias()                                            // back to the slider value
+        guard hdrFrames.count == 3 else {
+            DispatchQueue.main.async { self.busy = false; self.progress = 0 }
+            return
+        }
+        let mid = hdrFrames[1]
+        let dark = alignHDR(hdrFrames[0], to: mid), bright = alignHDR(hdrFrames[2], to: mid)
+        let merged = mergeHDR(dark: dark, mid: mid, bright: bright)
+        let r = mid.extent.insetBy(dx: mid.extent.width * 0.015, dy: mid.extent.height * 0.015).integral
+        let out = merged.cropped(to: r).transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
+        savePNG(mirror(out.oriented(forExifOrientation: hdrO)))
+        hdrFrames = []
+        DispatchQueue.main.async { self.busy = false; self.progress = 0 }
+    }
+
+    fileprivate func alignHDR(_ f: CIImage, to ref: CIImage) -> CIImage {
+        let k: CGFloat = 0.25
+        let req = VNTranslationalImageRegistrationRequest(
+            targetedCIImage: f.transformed(by: CGAffineTransform(scaleX: k, y: k)), options: [:])
+        if (try? VNSequenceRequestHandler().perform([req], on: ref.transformed(by: CGAffineTransform(scaleX: k, y: k)))) != nil,
+           let t = (req.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform {
+            return f.transformed(by: CGAffineTransform(translationX: t.tx / k, y: t.ty / k))
+        }
+        return f
+    }
+
+    // Highlights come from the dark frame, shadows from the bright frame, the rest from the normal frame
+    fileprivate func mergeHDR(dark: CIImage, mid: CIImage, bright: CIImage) -> CIImage {
+        let e = mid.extent
+        func luma(_ i: CIImage) -> CIImage {
+            let f = CIFilter.colorMatrix()
+            f.inputImage = i
+            let v = CIVector(x: 0.299, y: 0.587, z: 0.114, w: 0)
+            f.rVector = v; f.gVector = v; f.bVector = v
+            f.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+            return f.outputImage ?? i
+        }
+        func curve(_ i: CIImage, _ pts: [(CGFloat, CGFloat)]) -> CIImage {
+            guard let f = CIFilter(name: "CIToneCurve") else { return i }
+            f.setValue(i, forKey: kCIInputImageKey)
+            for (k, p) in pts.enumerated() { f.setValue(CIVector(x: p.0, y: p.1), forKey: "inputPoint\(k)") }
+            return f.outputImage ?? i
+        }
+        func soft(_ i: CIImage, _ r: CGFloat) -> CIImage {
+            let g = CIFilter.gaussianBlur()
+            g.inputImage = i.clampedToExtent()
+            g.radius = Float(r)
+            return (g.outputImage ?? i).cropped(to: e)
+        }
+        let l = soft(luma(mid), e.width * 0.004)
+        let hiMask = soft(curve(l, [(0, 0), (0.55, 0), (0.7, 0.15), (0.85, 0.7), (1, 1)]), e.width * 0.006)
+        let loMask = soft(curve(l, [(0, 1), (0.12, 0.85), (0.3, 0.3), (0.45, 0), (1, 0)]), e.width * 0.006)
+        let b1 = CIFilter.blendWithMask()
+        b1.inputImage = dark; b1.backgroundImage = mid; b1.maskImage = hiMask
+        let step1 = b1.outputImage ?? mid
+        let b2 = CIFilter.blendWithMask()
+        b2.inputImage = bright; b2.backgroundImage = step1; b2.maskImage = loMask
+        return (b2.outputImage ?? step1).cropped(to: e)
+    }
+}
+
+extension CameraModel: AVCaptureMetadataOutputObjectsDelegate {
+    // Face and eye focus: follow the biggest face and focus on its eye line
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        guard faceFocusOn, mode != .video, let layer = previewLayer else {
+            if faceRect != nil { faceRect = nil; eyePoint = nil }
+            return
+        }
+        let faces = metadataObjects.compactMap { layer.transformedMetadataObject(for: $0) as? AVMetadataFaceObject }
+        guard let f = faces.max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }) else {
+            if faceRect != nil { faceRect = nil; eyePoint = nil }
+            return
+        }
+        let s = max(softScale, 1)
+        let c = CGPoint(x: layer.bounds.midX, y: layer.bounds.midY)
+        func shown(_ p: CGPoint) -> CGPoint { CGPoint(x: c.x + (p.x - c.x) * s, y: c.y + (p.y - c.y) * s) }
+        let eye = CGPoint(x: f.bounds.midX, y: f.bounds.minY + f.bounds.height * 0.38)
+        let tl = shown(CGPoint(x: f.bounds.minX, y: f.bounds.minY))
+        faceRect = CGRect(x: tl.x, y: tl.y, width: f.bounds.width * s, height: f.bounds.height * s)
+        eyePoint = shown(eye)
+        if Date() > manualUntil, !locked, Date().timeIntervalSince(lastFaceFocus) > 0.6 {
+            lastFaceFocus = Date()
+            focusDevice(atLayerPoint: eye)
         }
     }
 }
 
-// MARK: Portrait blur + live preview
-
-extension CameraModel: AVCaptureDataOutputSynchronizerDelegate {
-    func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer,
-                                didOutput collection: AVCaptureSynchronizedDataCollection) {
-        guard let v = collection.synchronizedData(for: videoOut) as? AVCaptureSynchronizedSampleBufferData,
-              !v.sampleBufferWasDropped,
-              let pb = CMSampleBufferGetImageBuffer(v.sampleBuffer) else { return }
-        var img = CIImage(cvPixelBuffer: pb)
-        let s = 960.0 / img.extent.width
-        img = img.transformed(by: CGAffineTransform(scaleX: s, y: s))
-        if let d = collection.synchronizedData(for: depthOut) as? AVCaptureSynchronizedDepthData, !d.depthDataWasDropped {
-            let map = d.depthData.converting(toDepthDataType: kCVPixelFormatType_DisparityFloat32).depthDataMap
-            img = portraitBlur(img, map, focus: lastFocusNorm)
-        }
-        guard let cg = ctx.createCGImage(img, from: img.extent) else { return }
-        DispatchQueue.main.async { self.liveLayer?.contents = cg }
-    }
-
-    // Mask: 0 where depth matches the focus point (sharp), 1 where it differs (blurred)
-    fileprivate func blurMask(_ map: CVPixelBuffer, focus: CGPoint) -> (CIImage, CGSize)? {
-        CVPixelBufferLockBaseAddress(map, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
-        let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map)
-        guard w > 1, h > 1, let base = CVPixelBufferGetBaseAddress(map) else { return nil }
-        let bpr = CVPixelBufferGetBytesPerRow(map)
-        func px(_ x: Int, _ y: Int) -> Float { base.advanced(by: y * bpr).assumingMemoryBound(to: Float32.self)[x] }
-
-        let cx = Int(focus.x * CGFloat(w)), cy = Int(focus.y * CGFloat(h))
-        var win: [Float] = []
-        for dy in -4...4 {
-            for dx in -4...4 {
-                let v = px(min(max(cx + dx, 0), w - 1), min(max(cy + dy, 0), h - 1))
-                if v.isFinite && v > 0 { win.append(v) }
-            }
-        }
-        guard !win.isEmpty else { return nil }
-        win.sort()
-        let fd = win[win.count / 2]
-
-        var rgba = [UInt8](repeating: 255, count: w * h * 4)
-        for y in 0..<h {
-            for x in 0..<w {
-                let v = px(x, y)
-                var m: Float = 0
-                if v.isFinite {                       // 0 disparity = infinitely far = fully blurred
-                    let rel = abs(v - fd) / max(fd, 0.15)
-                    m = min(max((rel - 0.10) / 0.45, 0), 1)
-                }
-                let b = UInt8(m * 255), i = (y * w + x) * 4
-                rgba[i] = b; rgba[i + 1] = b; rgba[i + 2] = b
-            }
-        }
-        let ci = CIImage(bitmapData: Data(rgba), bytesPerRow: w * 4, size: CGSize(width: w, height: h),
-                         format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-        return (ci, CGSize(width: w, height: h))
-    }
-
-    fileprivate func portraitBlur(_ img: CIImage, _ map: CVPixelBuffer, focus: CGPoint) -> CIImage {
-        guard let (mask, ms) = blurMask(map, focus: focus) else { return img }
-        let e = img.extent
-        let up = mask.transformed(by: CGAffineTransform(scaleX: e.width / ms.width, y: e.height / ms.height))
-        let feather = CIFilter.gaussianBlur()
-        feather.inputImage = up.clampedToExtent()
-        feather.radius = Float(e.width * 0.004)
-        let soft = (feather.outputImage ?? up).cropped(to: e)
-        let vb = CIFilter.maskedVariableBlur()
-        vb.inputImage = img.clampedToExtent()
-        vb.mask = soft
-        vb.radius = Float(e.width * blurFactor)
-        return (vb.outputImage ?? img).cropped(to: e)
+extension CameraModel: AVCaptureFileOutputRecordingDelegate {
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
+                    from connections: [AVCaptureConnection], error: Error?) {
+        DispatchQueue.main.async { self.recTimer?.invalidate(); self.recTimer = nil; self.recording = false }
+        let gen = AVAssetImageGenerator(asset: AVAsset(url: outputFileURL))
+        gen.appliesPreferredTrackTransform = true
+        if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) { setThumb(CIImage(cgImage: cg)) }
+        LensSave.asset({ req in
+            req.addResource(with: .video, fileURL: outputFileURL, options: nil)
+        }, done: { ok in
+            try? FileManager.default.removeItem(at: outputFileURL)
+            DispatchQueue.main.async { self.note(ok ? "Saved" : "Save failed") }
+        })
     }
 }
 
@@ -878,9 +1136,10 @@ final class Sounds {
         return p
     }
 
-    func shutter() { click?.currentTime = 0; click?.play() }
-    func nightStart() { soft?.currentTime = 0; soft?.play() }          // one soft tick when capture begins
-    func nightEnd() { done?.currentTime = 0; done?.play() }            // quick double tick when it's done
+    private var on: Bool { UserDefaults.standard.object(forKey: "soundsOn") as? Bool ?? true }
+    func shutter() { guard on else { return }; click?.currentTime = 0; click?.play() }
+    func nightStart() { guard on else { return }; soft?.currentTime = 0; soft?.play() }          // one soft tick when capture begins
+    func nightEnd() { guard on else { return }; done?.currentTime = 0; done?.play() }            // quick double tick when it's done
 }
 
 // MARK: Super zoom (steady burst, sharp-frame weighting, alignment, detail restore, AI reconstruction)
@@ -1158,12 +1417,12 @@ extension CameraModel {
 }
 #endif
 
-// MARK: Super-resolution model: 4x-UltraSharp (Core ML, bundled at build time)
+// MARK: Real-ESRGAN x4plus (Core ML, bundled at build time)
 
 extension CameraModel {
     fileprivate func loadESRGAN(units: MLComputeUnits) -> MLModel? {
         if let m = esrgan, esrganUnits == units { return m }
-        guard let url = Bundle.main.url(forResource: "RealESRGAN-UltraSharp", withExtension: "mlmodelc") else {
+        guard let url = Bundle.main.url(forResource: "RealESRGAN_x4plus", withExtension: "mlmodelc") else {
             esrganWhy = "model is not in this build"
             return nil
         }
@@ -1201,7 +1460,7 @@ extension CameraModel {
         return nil
     }
 
-    // Sparse brightness statistics (mean, share of near-black pixels)
+    // Average brightness and share of near-black pixels, sampled sparsely (also forces the buffer to be read coherently)
     fileprivate func lumaStats(_ pb: CVPixelBuffer) -> (mean: Double, black: Double)? {
         guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return nil }
         CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -1226,25 +1485,7 @@ extension CameraModel {
         return n > 0 ? (sum / n, black / n) : nil
     }
 
-    fileprivate func byteStats(_ b: [UInt8], _ w: Int, _ h: Int) -> (mean: Double, black: Double)? {
-        var sum = 0.0, black = 0.0, n = 0.0
-        var y = 0
-        while y < h {
-            var x = 0
-            while x < w {
-                let i = (y * w + x) * 4
-                let l = 0.114 * Double(b[i]) + 0.587 * Double(b[i + 1]) + 0.299 * Double(b[i + 2])
-                sum += l
-                if l < 6 { black += 1 }
-                n += 1
-                x += 16
-            }
-            y += 16
-        }
-        return n > 0 ? (sum / n, black / n) : nil
-    }
-
-    // Copy the model's image output into memory we own and ignore its alpha channel
+    // Copy the model's output into memory we own and ignore its alpha channel (it can come back as 0)
     fileprivate func opaqueCopy(_ pb: CVPixelBuffer, _ space: CGColorSpace) -> CGImage? {
         guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return nil }
         CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -1261,159 +1502,18 @@ extension CameraModel {
         return dst.makeImage()
     }
 
-    // MARK: multi-array input/output (this model takes a [1, 3, H, W] array of 0...1 values, not an image)
-
-    fileprivate func writeArray<F: BinaryFloatingPoint>(_ ptr: UnsafeMutablePointer<F>, _ st: [Int],
-                                                        _ p: UnsafePointer<UInt8>, _ bpr: Int, _ w: Int, _ h: Int) {
-        for y in 0..<h {
-            for x in 0..<w {
-                let i = y * bpr + x * 4, o = y * st[2] + x * st[3]
-                ptr[o] = F(Float(p[i + 2]) / 255)
-                ptr[o + st[1]] = F(Float(p[i + 1]) / 255)
-                ptr[o + 2 * st[1]] = F(Float(p[i]) / 255)
-            }
-        }
-    }
-
-    fileprivate func fillArray(_ a: MLMultiArray, from pb: CVPixelBuffer, _ w: Int, _ h: Int) {
-        CVPixelBufferLockBaseAddress(pb, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(pb) else { return }
-        let bpr = CVPixelBufferGetBytesPerRow(pb)
-        let p = UnsafePointer(base.assumingMemoryBound(to: UInt8.self))
-        let st = a.strides.map { $0.intValue }
-        switch a.dataType {
-        case .float16: writeArray(a.dataPointer.assumingMemoryBound(to: Float16.self), st, p, bpr, w, h)
-        case .double: writeArray(a.dataPointer.assumingMemoryBound(to: Double.self), st, p, bpr, w, h)
-        default: writeArray(a.dataPointer.assumingMemoryBound(to: Float.self), st, p, bpr, w, h)
-        }
-    }
-
-    fileprivate func readArray<F: BinaryFloatingPoint>(_ ptr: UnsafePointer<F>, _ st: [Int], _ w: Int, _ h: Int) -> [UInt8] {
-        func c(_ v: F) -> UInt8 {
-            let f = Float(v)
-            return f.isNaN ? 0 : UInt8(min(max(f, 0), 1) * 255)
-        }
-        var out = [UInt8](repeating: 255, count: w * h * 4)
-        for y in 0..<h {
-            for x in 0..<w {
-                let o = y * st[2] + x * st[3], i = (y * w + x) * 4
-                out[i + 2] = c(ptr[o])
-                out[i + 1] = c(ptr[o + st[1]])
-                out[i] = c(ptr[o + 2 * st[1]])
-            }
-        }
-        return out
-    }
-
-    fileprivate func arrayToBGRA(_ a: MLMultiArray, _ w: Int, _ h: Int) -> [UInt8] {
-        let st = a.strides.map { $0.intValue }
-        switch a.dataType {
-        case .float16: return readArray(UnsafePointer(a.dataPointer.assumingMemoryBound(to: Float16.self)), st, w, h)
-        case .double: return readArray(UnsafePointer(a.dataPointer.assumingMemoryBound(to: Double.self)), st, w, h)
-        default: return readArray(UnsafePointer(a.dataPointer.assumingMemoryBound(to: Float.self)), st, w, h)
-        }
-    }
-
-    fileprivate func cgImage(fromBGRA bytes: [UInt8], _ w: Int, _ h: Int, _ space: CGColorSpace) -> CGImage? {
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
-        let info = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue)
-        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: space,
-                       bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-    }
-
-    // Make a tile's colour and brightness agree with its own input (per channel mean, gentle contrast match),
-    // so neighbouring tiles line up instead of showing a grid
-    fileprivate func matchTone(_ b: [UInt8], to ib: CVPixelBuffer, _ w: Int, _ h: Int) -> [UInt8] {
-        guard CVPixelBufferGetPixelFormatType(ib) == kCVPixelFormatType_32BGRA else { return b }
-        var mi = [Double](repeating: 0, count: 3), si = [Double](repeating: 0, count: 3)
-        var ni = 0.0
-        CVPixelBufferLockBaseAddress(ib, .readOnly)
-        if let base = CVPixelBufferGetBaseAddress(ib) {
-            let iw = CVPixelBufferGetWidth(ib), ih = CVPixelBufferGetHeight(ib), bpr = CVPixelBufferGetBytesPerRow(ib)
-            let p = base.assumingMemoryBound(to: UInt8.self)
-            var y = 0
-            while y < ih {
-                var x = 0
-                while x < iw {
-                    let i = y * bpr + x * 4
-                    for c in 0..<3 { let v = Double(p[i + c]); mi[c] += v; si[c] += v * v }
-                    ni += 1
-                    x += 2
-                }
-                y += 2
-            }
-        }
-        CVPixelBufferUnlockBaseAddress(ib, .readOnly)
-        guard ni > 0 else { return b }
-
-        var mo = [Double](repeating: 0, count: 3), so = [Double](repeating: 0, count: 3)
-        var no = 0.0
-        var y = 0
-        while y < h {
-            var x = 0
-            while x < w {
-                let i = (y * w + x) * 4
-                for c in 0..<3 { let v = Double(b[i + c]); mo[c] += v; so[c] += v * v }
-                no += 1
-                x += 8
-            }
-            y += 8
-        }
-        guard no > 0 else { return b }
-
-        var lut = [[UInt8]](repeating: [UInt8](repeating: 0, count: 256), count: 3)
-        for c in 0..<3 {
-            let meanI = mi[c] / ni, meanO = mo[c] / no
-            let stdI = max(si[c] / ni - meanI * meanI, 1e-6).squareRoot()
-            let stdO = max(so[c] / no - meanO * meanO, 1e-6).squareRoot()
-            let k = min(max(stdI / stdO, 0.8), 1.25)
-            for v in 0..<256 {
-                lut[c][v] = UInt8(min(max((Double(v) - meanO) * k + meanI, 0), 255))
-            }
-        }
-        var out = b
-        var i = 0
-        while i < out.count {
-            out[i] = lut[0][Int(b[i])]
-            out[i + 1] = lut[1][Int(b[i + 1])]
-            out[i + 2] = lut[2][Int(b[i + 2])]
-            i += 4
-        }
-        return out
-    }
-
     fileprivate func esrganPass(_ img: CIImage, model: MLModel, maxTiles: Int, bad: inout Int) -> CIImage? {
         let md = model.modelDescription
-        var inName = "", outName = ""
-        var T = 0, TH = 0, S = 1
-        var inFmt: OSType = kCVPixelFormatType_32BGRA
-        var arrayIO = false
-        var inType = MLMultiArrayDataType.float32
-        if let e = md.inputDescriptionsByName.first(where: { $0.value.type == .image }),
-           let o = md.outputDescriptionsByName.first(where: { $0.value.type == .image }),
-           let ic = e.value.imageConstraint, let oc = o.value.imageConstraint, ic.pixelsWide > 0 {
-            inName = e.key; outName = o.key
-            T = ic.pixelsWide; TH = ic.pixelsHigh
-            S = max(oc.pixelsWide / T, 1)
-            inFmt = ic.pixelFormatType
-        } else if let e = md.inputDescriptionsByName.first(where: { $0.value.type == .multiArray }),
-                  let o = md.outputDescriptionsByName.first(where: { $0.value.type == .multiArray }),
-                  let ic = e.value.multiArrayConstraint, let oc = o.value.multiArrayConstraint,
-                  ic.shape.count == 4, oc.shape.count == 4 {
-            arrayIO = true
-            inName = e.key; outName = o.key
-            TH = ic.shape[2].intValue; T = ic.shape[3].intValue
-            S = max(oc.shape[3].intValue / max(T, 1), 1)
-            inType = ic.dataType
-        } else {
-            esrganWhy = "unexpected model format"
-            return nil
-        }
-        guard T > 0, TH > 0 else { esrganWhy = "unexpected tile size"; return nil }
-
+        guard let inName = md.inputDescriptionsByName.first(where: { $0.value.type == .image })?.key,
+              let outName = md.outputDescriptionsByName.first(where: { $0.value.type == .image })?.key,
+              let inC = md.inputDescriptionsByName[inName]?.imageConstraint,
+              let outC = md.outputDescriptionsByName[outName]?.imageConstraint,
+              inC.pixelsWide > 0, inC.pixelsHigh > 0 else { esrganWhy = "unexpected model format"; return nil }
+        let T = inC.pixelsWide, TH = inC.pixelsHigh
+        let S = max(outC.pixelsWide / T, 1)
         let W = Int(img.extent.width.rounded()), H = Int(img.extent.height.rounded())
         let m = 24                                     // overlap margin that is thrown away at tile seams
+
         func starts(_ n: Int, _ t: Int) -> [Int] {
             var s = [0]
             while let last = s.last, last + t < n {
@@ -1424,67 +1524,49 @@ extension CameraModel {
             return s
         }
         let xs = starts(W, T), ys = starts(H, TH)
-        let limit = max(1, maxTiles * 512 * 512 / (T * TH))       // the budget is counted in 512 px tiles
-        guard xs.count * ys.count <= limit else { esrganWhy = "too many tiles"; return nil }
+        guard xs.count * ys.count <= maxTiles else { esrganWhy = "too many tiles"; return nil }
 
         let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? cs
         let base = img.clampedToExtent()
         let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
-        func broken(_ i: (mean: Double, black: Double), _ o: (mean: Double, black: Double)) -> Bool {
-            (o.black > 0.25 && i.black < 0.05) || (i.mean > 30 && o.mean < i.mean * 0.15)
-        }
         var result = CIImage.empty()
         for ty in ys {
             for tx in xs {
                 var inBuf: CVPixelBuffer?
-                CVPixelBufferCreate(kCFAllocatorDefault, T, TH, arrayIO ? kCVPixelFormatType_32BGRA : inFmt,
-                                    attrs as CFDictionary, &inBuf)
+                CVPixelBufferCreate(kCFAllocatorDefault, T, TH, inC.pixelFormatType, attrs as CFDictionary, &inBuf)
                 guard let ib = inBuf else { esrganWhy = "could not allocate a tile"; return nil }
                 let rect = CGRect(x: tx, y: ty, width: T, height: TH)
                 ctx.render(base.cropped(to: rect), to: ib, bounds: rect, colorSpace: srgb)
-                var tile: CIImage?
                 do {
-                    if arrayIO {
-                        guard let arr = try? MLMultiArray(shape: [1, 3, NSNumber(value: TH), NSNumber(value: T)], dataType: inType) else {
-                            esrganWhy = "could not make the model input"; return nil
-                        }
-                        fillArray(arr, from: ib, T, TH)
-                        let out = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [inName: MLFeatureValue(multiArray: arr)]))
-                        guard let oa = out.featureValue(for: outName)?.multiArrayValue else {
-                            esrganWhy = "model returned no array"; return nil
-                        }
-                        let raw = arrayToBGRA(oa, T * S, TH * S)
-                        if let i = lumaStats(ib), let o = byteStats(raw, T * S, TH * S), !broken(i, o),
-                           let cg = cgImage(fromBGRA: matchTone(raw, to: ib, T * S, TH * S), T * S, TH * S, srgb) {
+                    let provider = try MLDictionaryFeatureProvider(dictionary: [inName: MLFeatureValue(pixelBuffer: ib)])
+                    let out = try model.prediction(from: provider)
+                    guard let ob = out.featureValue(for: outName)?.imageBufferValue else {
+                        esrganWhy = "model returned no image"; return nil
+                    }
+                    // Is this tile usable? A broken tile is mostly black while its input is not.
+                    var tile: CIImage
+                    if let o = lumaStats(ob), let i = lumaStats(ib) {
+                        let broken = (o.black > 0.2 && i.black < 0.05) || (i.mean > 20 && o.mean < i.mean * 0.5)
+                        if !broken, let cg = opaqueCopy(ob, srgb) {
                             tile = CIImage(cgImage: cg)
+                        } else {
+                            bad += 1                       // plain 4x upscale of just this tile
+                            let src = base.cropped(to: rect)
+                                .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+                            tile = resize(src, longSide: CGFloat(T * S))
                         }
                     } else {
-                        let out = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [inName: MLFeatureValue(pixelBuffer: ib)]))
-                        guard let ob = out.featureValue(for: outName)?.imageBufferValue else {
-                            esrganWhy = "model returned no image"; return nil
-                        }
-                        if let o = lumaStats(ob), let i = lumaStats(ib) {
-                            if !broken(i, o), let cg = opaqueCopy(ob, srgb) { tile = CIImage(cgImage: cg) }
-                        } else {
-                            tile = CIImage(cvPixelBuffer: ob, options: [.colorSpace: srgb])
-                        }
+                        tile = CIImage(cvPixelBuffer: ob, options: [.colorSpace: srgb])
                     }
+                    let x0 = tx == 0 ? 0 : tx + m, x1 = tx + T >= W ? W : tx + T - m
+                    let y0 = ty == 0 ? 0 : ty + m, y1 = ty + TH >= H ? H : ty + TH - m
+                    let crop = CGRect(x: x0 * S, y: y0 * S, width: (x1 - x0) * S, height: (y1 - y0) * S)
+                    tile = tile.transformed(by: CGAffineTransform(translationX: CGFloat(tx * S), y: CGFloat(ty * S)))
+                    result = tile.cropped(to: crop).composited(over: result)
                 } catch {
                     esrganWhy = "prediction failed: \(error.localizedDescription)"
                     return nil
                 }
-                if tile == nil {                          // broken tile: plain upscale of just this tile
-                    bad += 1
-                    let src = base.cropped(to: rect)
-                        .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
-                    tile = resize(src, longSide: CGFloat(max(T, TH) * S))
-                }
-                guard let placed = tile else { return nil }
-                let x0 = tx == 0 ? 0 : tx + m, x1 = tx + T >= W ? W : tx + T - m
-                let y0 = ty == 0 ? 0 : ty + m, y1 = ty + TH >= H ? H : ty + TH - m
-                let crop = CGRect(x: x0 * S, y: y0 * S, width: (x1 - x0) * S, height: (y1 - y0) * S)
-                result = placed.transformed(by: CGAffineTransform(translationX: CGFloat(tx * S), y: CGFloat(ty * S)))
-                    .cropped(to: crop).composited(over: result)
             }
         }
         return result.cropped(to: CGRect(x: 0, y: 0, width: W * S, height: H * S))
