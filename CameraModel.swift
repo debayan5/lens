@@ -103,6 +103,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var focusToken = 0
     private var sceneTimer: Timer?
     private var stillTicks = 0
+    private var gyroPeak = 0.0
+    private var accPeak = 0.0
+    @Published var motionInfo = ""
     private var nightTripod = false
     private var recTimer: Timer?
     private var hdrBurstOn = false
@@ -535,7 +538,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             let dark = self.darkScene ? (iso > 500 || dur > 1.0 / 30) : (iso > 800 || dur > 1.0 / 20)
             let show = dark && self.mode == .photo && self.lowLightHintOn && !self.busy && !self.recording
             if show != self.darkScene { self.darkScene = show }
-            let still = self.mode == .night && self.motionOn && self.gyroNow < 0.012 && self.accNow < 0.01
+            // Tripod: the phone stayed still through the whole last interval (peaks, not a single reading)
+            let gp = self.gyroPeak, ap = self.accPeak
+            self.gyroPeak = 0; self.accPeak = 0
+            if self.mode == .night && !self.motionOn { self.updateMotionNeed() }
+            let still = self.mode == .night && self.motionOn && gp < 0.03 && ap < 0.05
+            if self.mode == .night {
+                let info = self.motionOn ? String(format: "gyro %.3f, accel %.3f", gp, ap) : "motion sensors not running"
+                if info != self.motionInfo { self.motionInfo = info }
+            }
             self.stillTicks = still ? self.stillTicks + 1 : 0
             let ready = self.stillTicks >= 2
             if ready != self.tripodReady { self.tripodReady = ready }
@@ -752,6 +763,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             let shake = (a.x * a.x + a.y * a.y + a.z * a.z).squareRoot()
             self.gyroNow = 0.5 * self.gyroNow + 0.5 * spin
             self.accNow = 0.5 * self.accNow + 0.5 * shake
+            self.gyroPeak = max(self.gyroPeak, spin)       // highest values since the last scene check
+            self.accPeak = max(self.accPeak, shake)
             let k = self.steadyScale()
             let s = self.shaky ? self.gyroNow > 0.05 * k : self.gyroNow > 0.07 * k
             if self.monitorGyro && s != self.shaky { self.shaky = s }

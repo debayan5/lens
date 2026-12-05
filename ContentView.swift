@@ -134,7 +134,9 @@ struct ContentView: View {
                 if m.darkScene && m.mode == .photo {
                     Button { m.setMode(.night) } label: { badge("Dark scene: try LOW LIGHT") }.padding(.bottom, 8)
                 }
-                if m.mode == .night && m.tripodReady { badge("Tripod detected: longer exposure").padding(.bottom, 8) }
+                if m.mode == .night && !m.busy {
+                    badge(m.tripodReady ? "Tripod detected: longer exposure" : "Hand-held (\(m.motionInfo))").padding(.bottom, 8)
+                }
                 if m.mode == .portrait && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
                 lensChips.padding(.bottom, 10)
             }

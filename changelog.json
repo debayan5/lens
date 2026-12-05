@@ -2,6 +2,14 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.12.1",
+      "date": "2026-12-04",
+      "changes": [
+        "Tripod Low Light: detection was too strict. It now checks that the phone stayed still through the whole last second (using the highest motion readings), with looser limits. In Low Light mode a badge shows 'Tripod detected' or 'Hand-held' with the live gyro and accel numbers.",
+        "Gallery info: tapping the info button now also shows the file type, megapixels and file size in MB."
+      ]
+    },
+    {
       "version": "1.12.0",
       "date": "2026-12-02",
       "changes": [

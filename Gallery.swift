@@ -31,6 +31,20 @@ final class LensLibrary: ObservableObject {
         }
     }
 
+    // Original file size in bytes, as read by Photos
+    static func fileSize(_ a: PHAsset) -> Int64? {
+        let res = PHAssetResource.assetResources(for: a)
+        guard let r = res.first(where: { $0.type == .photo || $0.type == .video }) ?? res.first,
+              r.responds(to: NSSelectorFromString("fileSize")) else { return nil }
+        return (r.value(forKey: "fileSize") as? NSNumber)?.int64Value
+    }
+
+    static func fileExtension(_ a: PHAsset) -> String {
+        let res = PHAssetResource.assetResources(for: a)
+        guard let r = res.first(where: { $0.type == .photo || $0.type == .video }) ?? res.first else { return "" }
+        return (r.originalFilename as NSString).pathExtension.uppercased()
+    }
+
     static func share(_ a: PHAsset) {
         if a.mediaType == .video {
             PHImageManager.default().requestAVAsset(forVideo: a, options: nil) { av, _, _ in
@@ -143,7 +157,13 @@ struct PagerView: View {
         let f = DateFormatter()
         f.dateStyle = .medium; f.timeStyle = .short
         let kind = a.mediaType == .video ? String(format: "Video, %.0f s", a.duration) : "Photo"
-        return "\(kind)\n\(a.pixelWidth) × \(a.pixelHeight)\n" + (a.creationDate.map { f.string(from: $0) } ?? "")
+        let mp = Double(a.pixelWidth * a.pixelHeight) / 1_000_000
+        var size = ""
+        if let bytes = LensLibrary.fileSize(a) { size = String(format: " · %.1f MB", Double(bytes) / 1_000_000) }
+        let ext = LensLibrary.fileExtension(a)
+        return "\(kind)\(ext.isEmpty ? "" : " · " + ext)\n"
+            + String(format: "%.1f MP", mp) + size + "\n\(a.pixelWidth) × \(a.pixelHeight)\n"
+            + (a.creationDate.map { f.string(from: $0) } ?? "")
     }
 
     var body: some View {
