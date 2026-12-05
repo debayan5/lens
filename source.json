@@ -19,14 +19,14 @@
       "beta": false,
       "screenshotURLs": [],
       "version": "1.12.0",
-      "versionDate": "2026-12-04",
+      "versionDate": "2026-12-05",
       "versionDescription": "- Exposure slider: tap to focus, then drag the sun slider beside the focus box. A padlock button locks focus and exposure (AE/AF LOCK); tap anywhere to unlock.\n- Settings screen (gear icon): mirror front photos, face and eye focus, Low Light hint, where super zoom starts, video frame rate, sounds and haptics. The Mirror button moved here.\n- Low Light hint: in a dark scene, Photo mode suggests switching to Low Light with one tap.\n- Tripod Low Light: when the phone is completely still, Low Light takes 16 longer frames instead of 8 short ones for a much cleaner result.\n- Face and eye focus: Lens follows the biggest face and focuses on its eye line, until you tap or lock focus.\n- In-app gallery: tap the thumbnail to browse, view, share, get info on and delete your Lens photos and videos. Lens now saves into a Lens album and asks for photo library access.\n- HDR: a new HDR button in Photo mode takes three shots (-2, 0 and +2 EV) and merges them so bright skies and dark shadows keep detail.\n- Video mode: 4K recording at 30 or 60 fps with stabilization, zoom, and sound. Tap the shutter to start and stop. Needs microphone permission.\n- Portrait now works like the Camera app: no live blur preview. Lens saves one HEIC with Apple's depth map and portrait matte, and Photos applies the depth effect (open it in Photos and tap Edit to adjust). The blur slider is gone.",
       "size": 31774471,
       "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.12.0/Lens.ipa",
       "versions": [
         {
           "version": "1.12.0",
-          "date": "2026-12-04",
+          "date": "2026-12-05",
           "size": 31774471,
           "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.12.0/Lens.ipa",
           "localizedDescription": "- Exposure slider: tap to focus, then drag the sun slider beside the focus box. A padlock button locks focus and exposure (AE/AF LOCK); tap anywhere to unlock.\n- Settings screen (gear icon): mirror front photos, face and eye focus, Low Light hint, where super zoom starts, video frame rate, sounds and haptics. The Mirror button moved here.\n- Low Light hint: in a dark scene, Photo mode suggests switching to Low Light with one tap.\n- Tripod Low Light: when the phone is completely still, Low Light takes 16 longer frames instead of 8 short ones for a much cleaner result.\n- Face and eye focus: Lens follows the biggest face and focuses on its eye line, until you tap or lock focus.\n- In-app gallery: tap the thumbnail to browse, view, share, get info on and delete your Lens photos and videos. Lens now saves into a Lens album and asks for photo library access.\n- HDR: a new HDR button in Photo mode takes three shots (-2, 0 and +2 EV) and merges them so bright skies and dark shadows keep detail.\n- Video mode: 4K recording at 30 or 60 fps with stabilization, zoom, and sound. Tap the shutter to start and stop. Needs microphone permission.\n- Portrait now works like the Camera app: no live blur preview. Lens saves one HEIC with Apple's depth map and portrait matte, and Photos applies the depth effect (open it in Photos and tap Edit to adjust). The blur slider is gone.",
