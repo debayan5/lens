@@ -21,6 +21,18 @@ struct SettingsView: View {
                         Text("8×").tag(8.0)
                     }
                 }
+                Section {
+                    Picker("Frames", selection: $m.tripodFrames) {
+                        Text("16").tag(16)
+                        Text("32").tag(32)
+                        Text("64").tag(64)
+                        Text("128").tag(128)
+                    }
+                } header: {
+                    Text("Tripod Low Light")
+                } footer: {
+                    Text("Used when the phone is completely still. More frames give a cleaner, brighter night photo but take longer, about 2 seconds per frame. Tap the shutter again to stop early.")
+                }
                 Section("Video") {
                     Picker("Frame rate", selection: $m.videoFPS) {
                         Text("30 fps").tag(30)

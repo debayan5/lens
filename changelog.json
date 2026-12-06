@@ -2,6 +2,15 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.13.0",
+      "date": "2026-12-05",
+      "changes": [
+        "Tripod Low Light now stacks many frames, astrophotography style: 64 by default, or 16, 32 or 128 in Settings. Each frame is a long exposure, frames are aligned (so slowly moving stars stay sharp) and averaged with extra precision.",
+        "A running stack shows 'Stacking frames…'. Tap the shutter again to stop early and keep what has been captured. The screen stays on during the stack.",
+        "The badge in Low Light shows the frame count and a time estimate (about 2 seconds per frame) when a tripod is detected."
+      ]
+    },
+    {
       "version": "1.12.1",
       "date": "2026-12-04",
       "changes": [

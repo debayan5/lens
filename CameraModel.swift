@@ -107,6 +107,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var accPeak = 0.0
     @Published var motionInfo = ""
     private var nightTripod = false
+    private var nightStop = false
+    private var tripodGain = 1.0
+    @Published var tripodRunning = false
+    @Published var tripodFrames: Int = 64 { didSet { UserDefaults.standard.set(tripodFrames, forKey: "tripodFrames") } }
     private var recTimer: Timer?
     private var hdrBurstOn = false
     private var hdrIndex = 0
@@ -125,6 +129,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         lowLightHintOn = d.object(forKey: "lowLightHintOn") as? Bool ?? true
         superZoomStart = d.object(forKey: "superZoomStart") as? Double ?? 5
         videoFPS = d.object(forKey: "videoFPS") as? Int ?? 60
+        tripodFrames = d.object(forKey: "tripodFrames") as? Int ?? 64
     }
     private var lastFocusNorm = CGPoint(x: 0.5, y: 0.5)
 
@@ -562,6 +567,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             let target = curDur * curISO
             let newDur = min(f.maxExposureDuration.seconds, 1.0, max(curDur * 8, 0.25))
             let newISO = Float(min(max(target / newDur, Double(f.minISO)), Double(f.maxISO)))
+            self.tripodGain = max(1, target / (newDur * Double(newISO)))       // brightness lost to the ISO limit, restored at the end
             try? d.lockForConfiguration()
             d.setExposureModeCustom(duration: CMTimeMakeWithSeconds(newDur, preferredTimescale: 1_000_000), iso: newISO) { _ in go() }
             d.unlockForConfiguration()
@@ -620,6 +626,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     func capture() {
         if mode == .video { toggleRecording(); return }
+        if busy && nightTripod { nightStop = true; return }          // stop a long tripod stack early and use what is captured
         if countdown > 0 { cancelCountdown(); return }                           // tap again to cancel the timer
         if waiting { waiting = false; updateMotionNeed(); return }                 // tap again to cancel steady wait
         guard !busy else { return }
@@ -845,7 +852,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private func startNight() {
         busy = true; progress = 0
         nightTripod = tripodReady                    // phone is completely still: longer frames, more of them
-        nightFrames = nightTripod ? 16 : 8
+        nightFrames = nightTripod ? tripodFrames : 8      // astro style: many frames stacked
+        nightStop = false
+        tripodRunning = nightTripod
+        if nightTripod { UIApplication.shared.isIdleTimerDisabled = true }     // keep the screen on during a long stack
         Sounds.shared.nightStart()
         proc.async {
             self.nightAcc = nil; self.nightRef = nil; self.nightCount = 0
@@ -864,46 +874,56 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
     }
 
-    private func flatten(_ i: CIImage, _ rect: CGRect) -> CIImage? {
-        guard let cg = ctx.createCGImage(i, from: rect, format: .RGBAh, colorSpace: cs) else { return nil }
+    private func flatten(_ i: CIImage, _ rect: CGRect, high: Bool = false) -> CIImage? {
+        // 16-bit integer keeps small averaging steps when many frames are stacked (half-float would round them away)
+        guard let cg = ctx.createCGImage(i, from: rect, format: high ? .RGBA16 : .RGBAh, colorSpace: cs) else { return nil }
         return CIImage(cgImage: cg)
     }
 
     private func nightStep(_ photo: AVCapturePhoto, _ pb: CVPixelBuffer) {
         var f = CIImage(cvPixelBuffer: pb)
         if let ref = nightRef, let acc = nightAcc {
-            let req = VNTranslationalImageRegistrationRequest(targetedCIImage: f, options: [:])
-            if (try? VNSequenceRequestHandler().perform([req], on: ref)) != nil,
-               let t = (req.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform {
-                f = f.transformed(by: t)
+            if nightTripod {
+                f = alignHDR(f, to: ref)          // quick quarter-size alignment; also follows the slow drift of the stars
+            } else {
+                let req = VNTranslationalImageRegistrationRequest(targetedCIImage: f, options: [:])
+                if (try? VNSequenceRequestHandler().perform([req], on: ref)) != nil,
+                   let t = (req.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform {
+                    f = f.transformed(by: t)
+                }
             }
             let mix = CIFilter.dissolveTransition()
             mix.inputImage = acc
             mix.targetImage = f
             mix.time = Float(1.0 / Double(nightCount + 1))
-            if let out = mix.outputImage, let flat = flatten(out, ref.extent) { nightAcc = flat }
-        } else if let flat = flatten(f, f.extent) {
+            if let out = mix.outputImage, let flat = flatten(out, ref.extent, high: nightTripod) { nightAcc = flat }
+        } else if let flat = flatten(f, f.extent, high: nightTripod) {
             nightRef = flat; nightAcc = flat; nightO = orient(photo)
         }
         nightCount += 1
         let p = Double(nightCount) / Double(nightFrames)
         DispatchQueue.main.async { self.progress = p }
-        if nightCount < nightFrames { nightGrab() } else { nightFinish() }
+        if nightCount < nightFrames && !nightStop { nightGrab() } else { nightFinish() }
     }
 
     private func nightFinish() {
         Sounds.shared.nightEnd()
-        if nightTripod { nightTripod = false; restoreAutoExposure() }
-        defer { DispatchQueue.main.async { self.busy = false; self.progress = 0 } }
+        let wasTripod = nightTripod
+        if nightTripod {
+            nightTripod = false
+            restoreAutoExposure()
+            DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
+        }
+        defer { DispatchQueue.main.async { self.busy = false; self.progress = 0; self.tripodRunning = false } }
         guard let acc = nightAcc, let ref = nightRef else { return }
         let r = ref.extent.insetBy(dx: ref.extent.width * 0.015, dy: ref.extent.height * 0.015)
         var img = acc.cropped(to: r).transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
 
         let nr = CIFilter.noiseReduction()
-        nr.inputImage = img; nr.noiseLevel = 0.015; nr.sharpness = 0.5
+        nr.inputImage = img; nr.noiseLevel = wasTripod ? 0.005 : 0.015; nr.sharpness = 0.5
         img = nr.outputImage ?? img
         let ex = CIFilter.exposureAdjust()
-        ex.inputImage = img; ex.ev = 0.6
+        ex.inputImage = img; ex.ev = 0.6 + (wasTripod ? Float(min(max(log2(tripodGain), 0), 3)) : 0)
         img = ex.outputImage ?? img
         let hs = CIFilter.highlightShadowAdjust()
         hs.inputImage = img; hs.shadowAmount = 0.9; hs.highlightAmount = 0.9

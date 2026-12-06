@@ -127,7 +127,7 @@ struct ContentView: View {
                     .padding(.top, 6)
                 }
                 Spacer()
-                if m.busy && m.mode == .night { badge("Hold still…").padding(.bottom, 8) }
+                if m.busy && m.mode == .night { badge(m.tripodRunning ? "Stacking frames… tap the shutter to stop early" : "Hold still…").padding(.bottom, 8) }
                 if m.waiting { badge("Hold steady… tap to cancel").padding(.bottom, 8) }
                 if m.processing { badge("Processing…").padding(.bottom, 8) }
                 if m.locked { badge("AE/AF LOCK").padding(.bottom, 8) }
@@ -135,7 +135,7 @@ struct ContentView: View {
                     Button { m.setMode(.night) } label: { badge("Dark scene: try LOW LIGHT") }.padding(.bottom, 8)
                 }
                 if m.mode == .night && !m.busy {
-                    badge(m.tripodReady ? "Tripod detected: longer exposure" : "Hand-held (\(m.motionInfo))").padding(.bottom, 8)
+                    badge(m.tripodReady ? "Tripod detected: \(m.tripodFrames) frames, about \(tripodETA)" : "Hand-held (\(m.motionInfo))").padding(.bottom, 8)
                 }
                 if m.mode == .portrait && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
                 lensChips.padding(.bottom, 10)
@@ -302,6 +302,11 @@ struct ContentView: View {
             }
         }
         .position(x: right ? p.x + 82 : p.x - 82, y: p.y)
+    }
+
+    var tripodETA: String {
+        let s = m.tripodFrames * 2
+        return s < 60 ? "\(s) s" : "\(Int((Double(s) / 60).rounded())) min"
     }
 
     var modeSelector: some View {

@@ -1,4 +1,4 @@
-# Lens (native iPhone camera), version 1.12.1
+# Lens (native iPhone camera), version 1.13.0
 
 ## Files (all in the repo root)
 - `LensApp.swift`, `ContentView.swift`, `CameraModel.swift`: the app
@@ -17,6 +17,3 @@ You can delete both copies after you have used them.
 ## Build
 Actions tab -> "Build IPA" -> Run workflow. The IPA is attached to a GitHub Release
 and listed in `source.json` for Feather / ESign.
-
-## Local build (Mac)
-`swift make_icon.swift && brew install xcodegen && xcodegen generate && open Lens.xcodeproj`
