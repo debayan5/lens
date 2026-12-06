@@ -18,18 +18,18 @@
       "tintColor": "FFCC00",
       "beta": false,
       "screenshotURLs": [],
-      "version": "1.12.1",
-      "versionDate": "2026-12-05",
-      "versionDescription": "- Tripod Low Light: detection was too strict. It now checks that the phone stayed still through the whole last second (using the highest motion readings), with looser limits. In Low Light mode a badge shows 'Tripod detected' or 'Hand-held' with the live gyro and accel numbers.\n- Gallery info: tapping the info button now also shows the file type, megapixels and file size in MB.",
-      "size": 31776434,
-      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.12.1/Lens.ipa",
+      "version": "1.13.0",
+      "versionDate": "2026-12-06",
+      "versionDescription": "- Tripod Low Light now stacks many frames, astrophotography style: 64 by default, or 16, 32 or 128 in Settings. Each frame is a long exposure, frames are aligned (so slowly moving stars stay sharp) and averaged with extra precision.\n- A running stack shows 'Stacking frames\u2026'. Tap the shutter again to stop early and keep what has been captured. The screen stays on during the stack.\n- The badge in Low Light shows the frame count and a time estimate (about 2 seconds per frame) when a tripod is detected.",
+      "size": 31780220,
+      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.13.0/Lens.ipa",
       "versions": [
         {
-          "version": "1.12.1",
-          "date": "2026-12-05",
-          "size": 31776434,
-          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.12.1/Lens.ipa",
-          "localizedDescription": "- Tripod Low Light: detection was too strict. It now checks that the phone stayed still through the whole last second (using the highest motion readings), with looser limits. In Low Light mode a badge shows 'Tripod detected' or 'Hand-held' with the live gyro and accel numbers.\n- Gallery info: tapping the info button now also shows the file type, megapixels and file size in MB.",
+          "version": "1.13.0",
+          "date": "2026-12-06",
+          "size": 31780220,
+          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.13.0/Lens.ipa",
+          "localizedDescription": "- Tripod Low Light now stacks many frames, astrophotography style: 64 by default, or 16, 32 or 128 in Settings. Each frame is a long exposure, frames are aligned (so slowly moving stars stay sharp) and averaged with extra precision.\n- A running stack shows 'Stacking frames\u2026'. Tap the shutter again to stop early and keep what has been captured. The screen stays on during the stack.\n- The badge in Low Light shows the frame count and a time estimate (about 2 seconds per frame) when a tripod is detected.",
           "minOSVersion": "16.0"
         }
       ]
