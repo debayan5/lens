@@ -1,8 +1,8 @@
-# Lens (native iPhone camera), version 1.13.0
+# Lens (native iPhone camera), version 1.14.0
 
 ## Files (all in the repo root)
 - `LensApp.swift`, `ContentView.swift`, `CameraModel.swift`: the app
-- `Support.swift`: haptics, saving into the Lens album, share sheet
+- `Support.swift`: haptics, saving into the Lens album, share sheet, location, document scanner
 - `SettingsView.swift`: Settings screen
 - `Gallery.swift`: in-app gallery
 - `make_icon.swift`: draws the app icon during the build

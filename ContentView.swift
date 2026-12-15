@@ -45,6 +45,7 @@ struct ContentView: View {
     @State private var flipCover = 0.0
     @State private var showSettings = false
     @State private var showGallery = false
+    @State private var showScanner = false
     private let accent = Color(red: 1.0, green: 0.8, blue: 0.0)
 
     var body: some View {
@@ -67,6 +68,14 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { m.whatsNew != nil }, set: { if !$0 { m.dismissWhatsNew() } })) { whatsNewSheet }
         .sheet(isPresented: $showSettings) { SettingsView(m: m) }
         .fullScreenCover(isPresented: $showGallery) { GalleryView() }
+        .fullScreenCover(isPresented: $showScanner) {
+            DocumentScanner { images in
+                showScanner = false
+                m.finishScan(images)
+            }
+            .ignoresSafeArea()
+        }
+        .onChange(of: m.mode) { new in if new == .scan { showScanner = true } }
     }
 
     // MARK: Viewfinder
@@ -107,6 +116,19 @@ struct ContentView: View {
             VStack {
                 if !m.toast.isEmpty { badge(m.toast).padding(.top, 10) }
                 if m.showZoom { badge(String(format: "%.1f×", m.displayZoom)).padding(.top, 10) }
+                if let code = m.scannedCode {
+                    Button { m.openScanned() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "qrcode.viewfinder")
+                            Text(code).lineLimit(1).truncationMode(.middle)
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .frame(maxWidth: 300)
+                    }
+                    .padding(.top, 6)
+                }
                 if m.recording {
                     HStack(spacing: 6) {
                         Circle().fill(Color.red).frame(width: 8, height: 8)
@@ -127,22 +149,22 @@ struct ContentView: View {
                     .padding(.top, 6)
                 }
                 Spacer()
-                if m.busy && m.mode == .night { badge(m.tripodRunning ? "Stacking frames… tap the shutter to stop early" : "Hold still…").padding(.bottom, 8) }
+                if m.busy && (m.mode == .night || m.mode == .longExp) { badge(m.tripodRunning ? "Stacking frames… tap the shutter to stop early" : "Hold still…").padding(.bottom, 8) }
                 if m.waiting { badge("Hold steady… tap to cancel").padding(.bottom, 8) }
                 if m.processing { badge("Processing…").padding(.bottom, 8) }
                 if m.locked { badge("AE/AF LOCK").padding(.bottom, 8) }
                 if m.darkScene && m.mode == .photo {
                     Button { m.setMode(.night) } label: { badge("Dark scene: try LOW LIGHT") }.padding(.bottom, 8)
                 }
-                if m.mode == .night && !m.busy {
-                    badge(m.tripodReady ? "Tripod detected: \(m.tripodFrames) frames, about \(tripodETA)" : "Hand-held (\(m.motionInfo))").padding(.bottom, 8)
+                if m.mode == .night && !m.busy && m.tripodReady {
+                    badge("Tripod detected: \(m.tripodFrames) frames, about \(tripodETA)").padding(.bottom, 8)
                 }
                 if m.mode == .portrait && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
                 lensChips.padding(.bottom, 10)
             }
         }
         .background(Color.black)
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        .aspectRatio(m.mode == .video ? 9.0 / 16.0 : 3.0 / 4.0, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
@@ -183,34 +205,32 @@ struct ContentView: View {
 
     var topBar: some View {
         HStack(spacing: 8) {
-            if m.mode != .night && m.mode != .video && (m.isFront || m.mode == .photo) {
-                Button { m.cycleFlash() } label: {
-                    Image(systemName: flashIcon).font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(m.flash == .off ? .white : accent)
-                }
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape").font(.system(size: 18, weight: .semibold)).foregroundColor(.white)
             }
-            if m.mode != .video {
+            if m.mode != .video && m.mode != .scan {
                 Button { m.cycleTimer() } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "timer").font(.system(size: 18, weight: .semibold))
                         if m.timer > 0 { Text("\(m.timer)s").font(.system(size: 12, weight: .bold)) }
                     }
                     .foregroundColor(m.timer > 0 ? accent : .white)
-                    .padding(.leading, 6)
                 }
             }
-            Button { showSettings = true } label: {
-                Image(systemName: "gearshape").font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(.white).padding(.leading, 6)
+            if m.mode == .photo || (m.mode == .portrait && m.isFront) {
+                Button { m.cycleFlash() } label: {
+                    Image(systemName: flashIcon).font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(m.flash == .off ? .white : accent)
+                }
             }
-            if m.mode == .night { Image(systemName: "moon.fill").foregroundColor(accent) }
-            Spacer()
+            if m.mode != .video && m.mode != .scan { pill("STEADY", on: m.steady) { m.steady.toggle() } }
+            if m.mode == .night { pill("TRAILS", on: m.starTrails) { m.starTrails.toggle() } }
             if m.mode == .photo {
                 pill(m.rawMode ? "RAW" : (m.appleProc ? "HEIC" : "PNG"), on: m.rawMode) { m.toggleRaw() }
                 pill("APPLE", on: m.appleProc) { m.toggleApple() }
                 pill("HDR", on: m.hdrOn) { m.hdrOn.toggle() }
             }
-            if m.mode != .video { pill("STEADY", on: m.steady) { m.steady.toggle() } }
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 20)
     }
@@ -310,15 +330,24 @@ struct ContentView: View {
     }
 
     var modeSelector: some View {
-        HStack(spacing: 26) {
-            ForEach(CamMode.allCases, id: \.self) { mode in
-                Button { withAnimation(.easeInOut(duration: 0.2)) { m.setMode(mode) } } label: {
-                    Text(mode.rawValue)
-                        .font(.system(size: 13, weight: .semibold)).kerning(0.8)
-                        .foregroundColor(m.mode == mode ? accent : .white.opacity(0.7))
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 22) {
+                    ForEach(CamMode.allCases, id: \.self) { mode in
+                        Button { withAnimation(.easeInOut(duration: 0.2)) { m.setMode(mode) } } label: {
+                            Text(mode.rawValue)
+                                .font(.system(size: 13, weight: .semibold)).kerning(0.8)
+                                .foregroundColor(m.mode == mode ? accent : .white.opacity(0.7))
+                        }
+                        .id(mode)
+                    }
                 }
+                .padding(.horizontal, 24)
+                .frame(minWidth: UIScreen.main.bounds.width)
             }
+            .onChange(of: m.mode) { new in withAnimation { proxy.scrollTo(new, anchor: .center) } }
         }
+        .frame(height: 22)
     }
 
     var bottomBar: some View {
@@ -336,24 +365,9 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             Spacer()
-            Button { m.capture() } label: {
-                ZStack {
-                    Circle().stroke(Color.white, lineWidth: 4).frame(width: 78, height: 78)
-                    if m.mode == .video {
-                        RoundedRectangle(cornerRadius: m.recording ? 8 : 32).fill(Color.red)
-                            .frame(width: m.recording ? 30 : 64, height: m.recording ? 30 : 64)
-                            .animation(.easeInOut(duration: 0.2), value: m.recording)
-                    } else {
-                        Circle().fill(Color.white).frame(width: 64, height: 64).opacity(m.busy ? 0.35 : 1)
-                    }
-                    if m.busy {
-                        Circle().trim(from: 0, to: m.progress)
-                            .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .rotationEffect(.degrees(-90)).frame(width: 78, height: 78)
-                    }
-                }
-            }
-            .buttonStyle(PressStyle())
+\1            .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                if m.mode == .photo { m.startBurst() }          // hold the shutter: burst, keeps the sharpest frame
+            })
             Spacer()
             Button { animatedFlip() } label: {
                 Image(systemName: "camera.rotate.fill")

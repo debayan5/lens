@@ -22,6 +22,25 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    HStack {
+                        Text("Low").font(.footnote)
+                        Slider(value: $m.blurLevel, in: 0...1)
+                        Text("High").font(.footnote)
+                    }
+                } header: {
+                    Text("Portrait blur")
+                }
+                Section("Long exposure") {
+                    Picker("Frames", selection: $m.longFrames) {
+                        Text("12").tag(12)
+                        Text("24").tag(24)
+                        Text("48").tag(48)
+                    }
+                }
+                Section("Photo data") {
+                    Toggle("Save location in photos", isOn: $m.saveLocation)
+                }
+                Section {
                     Picker("Frames", selection: $m.tripodFrames) {
                         Text("16").tag(16)
                         Text("32").tag(32)
@@ -33,11 +52,20 @@ struct SettingsView: View {
                 } footer: {
                     Text("Used when the phone is completely still. More frames give a cleaner, brighter night photo but take longer, about 2 seconds per frame. Tap the shutter again to stop early.")
                 }
-                Section("Video") {
+                Section {
                     Picker("Frame rate", selection: $m.videoFPS) {
                         Text("30 fps").tag(30)
                         Text("60 fps").tag(60)
                     }
+                    Picker("Stabilization", selection: $m.videoStab) {
+                        Text("Off").tag(0)
+                        Text("Standard").tag(1)
+                        Text("Cinematic").tag(2)
+                    }
+                } header: {
+                    Text("Video")
+                } footer: {
+                    Text("Stronger stabilization crops the picture more. The viewfinder shows the same crop.")
                 }
                 Section("Feedback") {
                     Toggle("Shutter sounds", isOn: $m.soundsOn)
