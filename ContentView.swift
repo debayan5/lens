@@ -365,7 +365,7 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             Spacer()
-\1            .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+            .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                 if m.mode == .photo { m.startBurst() }          // hold the shutter: burst, keeps the sharpest frame
             })
             Spacer()
