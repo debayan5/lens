@@ -134,15 +134,15 @@ struct ContentView: View {
                 if m.darkScene && m.mode == .photo {
                     Button { m.setMode(.night) } label: { badge("Dark scene: try LOW LIGHT") }.padding(.bottom, 8)
                 }
-                if m.mode == .night && !m.busy {
-                    badge(m.tripodReady ? "Tripod detected: \(m.tripodFrames) frames, about \(tripodETA)" : "Hand-held (\(m.motionInfo))").padding(.bottom, 8)
+                if m.mode == .night && !m.busy && m.tripodReady {
+                    badge("Tripod detected: \(m.tripodFrames) frames, about \(tripodETA)").padding(.bottom, 8)
                 }
                 if m.mode == .portrait && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
                 lensChips.padding(.bottom, 10)
             }
         }
         .background(Color.black)
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        .aspectRatio(m.mode == .video ? 9.0 / 16.0 : 3.0 / 4.0, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
@@ -196,7 +196,6 @@ struct ContentView: View {
                         if m.timer > 0 { Text("\(m.timer)s").font(.system(size: 12, weight: .bold)) }
                     }
                     .foregroundColor(m.timer > 0 ? accent : .white)
-                    .padding(.leading, 6)
                 }
             }
             Button { showSettings = true } label: {
@@ -336,25 +335,7 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             Spacer()
-            Button { m.capture() } label: {
-                ZStack {
-                    Circle().stroke(Color.white, lineWidth: 4).frame(width: 78, height: 78)
-                    if m.mode == .video {
-                        RoundedRectangle(cornerRadius: m.recording ? 8 : 32).fill(Color.red)
-                            .frame(width: m.recording ? 30 : 64, height: m.recording ? 30 : 64)
-                            .animation(.easeInOut(duration: 0.2), value: m.recording)
-                    } else {
-                        Circle().fill(Color.white).frame(width: 64, height: 64).opacity(m.busy ? 0.35 : 1)
-                    }
-                    if m.busy {
-                        Circle().trim(from: 0, to: m.progress)
-                            .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .rotationEffect(.degrees(-90)).frame(width: 78, height: 78)
-                    }
-                }
-            }
-            .buttonStyle(PressStyle())
-            Spacer()
+\1            Spacer()
             Button { animatedFlip() } label: {
                 Image(systemName: "camera.rotate.fill")
                     .font(.system(size: 28)).foregroundColor(.white)

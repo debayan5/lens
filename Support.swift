@@ -1,5 +1,7 @@
 import UIKit
+import SwiftUI
 import Photos
+import CoreLocation
 
 // Haptics that respect the Settings switch
 enum Haptic {
@@ -41,4 +43,55 @@ func presentShare(_ items: [Any]) {
           var top = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
     while let p = top.presentedViewController { top = p }
     top.present(UIActivityViewController(activityItems: items, applicationActivities: nil), animated: true)
+}
+
+// Location for photos (only when the Settings switch is on)
+final class LocationProvider: NSObject, CLLocationManagerDelegate {
+    static let shared = LocationProvider()
+    private let mgr = CLLocationManager()
+    private var last: CLLocation?
+
+    override init() {
+        super.init()
+        mgr.delegate = self
+        mgr.desiredAccuracy = kCLLocationAccuracyHundredMeters
+    }
+
+    var recent: CLLocation? {
+        if let l = last, Date().timeIntervalSince(l.timestamp) < 600 { return l }
+        return nil
+    }
+
+    func request() {
+        mgr.requestWhenInUseAuthorization()
+        refresh()
+    }
+
+    func refresh() {
+        let s = mgr.authorizationStatus
+        if s == .authorizedWhenInUse || s == .authorizedAlways { mgr.requestLocation() }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) { last = locations.last }
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { refresh() }
+
+    static func gps(_ l: CLLocation) -> [String: Any] {
+        let f = DateFormatter()
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy:MM:dd"
+        let t = DateFormatter()
+        t.timeZone = TimeZone(identifier: "UTC")
+        t.dateFormat = "HH:mm:ss"
+        return [
+            kCGImagePropertyGPSLatitude as String: abs(l.coordinate.latitude),
+            kCGImagePropertyGPSLatitudeRef as String: l.coordinate.latitude >= 0 ? "N" : "S",
+            kCGImagePropertyGPSLongitude as String: abs(l.coordinate.longitude),
+            kCGImagePropertyGPSLongitudeRef as String: l.coordinate.longitude >= 0 ? "E" : "W",
+            kCGImagePropertyGPSAltitude as String: abs(l.altitude),
+            kCGImagePropertyGPSAltitudeRef as String: l.altitude >= 0 ? 0 : 1,
+            kCGImagePropertyGPSDateStamp as String: f.string(from: l.timestamp),
+            kCGImagePropertyGPSTimeStamp as String: t.string(from: l.timestamp),
+        ]
+    }
 }

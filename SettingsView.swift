@@ -22,22 +22,44 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    HStack {
+                        Text("Low").font(.footnote)
+                        Slider(value: $m.blurLevel, in: 0...1)
+                        Text("High").font(.footnote)
+                    }
+                } header: {
+                    Text("Portrait blur")
+                }
+                Section("Photo data") {
+                    Toggle("Save location in photos", isOn: $m.saveLocation)
+                }
+                Section {
                     Picker("Frames", selection: $m.tripodFrames) {
                         Text("16").tag(16)
                         Text("32").tag(32)
                         Text("64").tag(64)
                         Text("128").tag(128)
                     }
+                    Toggle("Star trails", isOn: $m.starTrails)
                 } header: {
                     Text("Tripod Low Light")
                 } footer: {
-                    Text("Used when the phone is completely still. More frames give a cleaner, brighter night photo but take longer, about 2 seconds per frame. Tap the shutter again to stop early.")
+                    Text("Used when the phone is completely still. More frames give a cleaner, brighter night photo but take longer, about 2 seconds per frame. Tap the shutter again to stop early. Star trails keeps the brightest value of every pixel, so stars draw streaks.")
                 }
-                Section("Video") {
+                Section {
                     Picker("Frame rate", selection: $m.videoFPS) {
                         Text("30 fps").tag(30)
                         Text("60 fps").tag(60)
                     }
+                    Picker("Stabilization", selection: $m.videoStab) {
+                        Text("Off").tag(0)
+                        Text("Standard").tag(1)
+                        Text("Cinematic").tag(2)
+                    }
+                } header: {
+                    Text("Video")
+                } footer: {
+                    Text("Stronger stabilization crops the picture more. The viewfinder shows the same crop.")
                 }
                 Section("Feedback") {
                     Toggle("Shutter sounds", isOn: $m.soundsOn)
