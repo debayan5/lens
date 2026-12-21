@@ -335,7 +335,7 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             Spacer()
-\1            Spacer()
+            Spacer()
             Button { animatedFlip() } label: {
                 Image(systemName: "camera.rotate.fill")
                     .font(.system(size: 28)).foregroundColor(.white)
