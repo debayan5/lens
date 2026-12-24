@@ -1,0 +1,4 @@
+Real-ESRGAN x4plus, Core ML conversion.
+Original model: Real-ESRGAN by Xintao Wang et al., BSD 3-Clause, Copyright (c) 2021 Xintao Wang.
+Converted and shared by ddutchie (huggingface.co/ddutchie/archwiz-upscalers).
+The full licence and attribution files are inside RealESRGAN_x4plus.mlpackage.zip and must stay with any copy of it.
