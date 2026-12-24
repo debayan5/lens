@@ -53,6 +53,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 topBar.frame(height: 56)
                 viewfinder
+                    .frame(maxHeight: m.mode == .video ? CGFloat.infinity : nil)     // video: fill the space between the top bar and the controls
                 Spacer(minLength: 0)
                 modeSelector.padding(.bottom, 16)
                 bottomBar.padding(.bottom, 20)
@@ -127,9 +128,10 @@ struct ContentView: View {
                     .padding(.top, 6)
                 }
                 Spacer()
-                if m.busy && m.mode == .night { badge(m.tripodRunning ? "Stacking frames… tap the shutter to stop early" : "Hold still…").padding(.bottom, 8) }
+                if m.busy && (m.mode == .night || m.mode == .longExp) { badge(m.tripodRunning ? "Stacking frames… tap the shutter to stop early" : "Hold still…").padding(.bottom, 8) }
                 if m.waiting { badge("Hold steady… tap to cancel").padding(.bottom, 8) }
                 if m.processing { badge("Processing…").padding(.bottom, 8) }
+                if m.enhancing { badge("Enhancing video…").padding(.bottom, 8) }
                 if m.locked { badge("AE/AF LOCK").padding(.bottom, 8) }
                 if m.darkScene && m.mode == .photo {
                     Button { m.setMode(.night) } label: { badge("Dark scene: try LOW LIGHT") }.padding(.bottom, 8)
@@ -183,11 +185,8 @@ struct ContentView: View {
 
     var topBar: some View {
         HStack(spacing: 8) {
-            if m.mode != .night && m.mode != .video && (m.isFront || m.mode == .photo) {
-                Button { m.cycleFlash() } label: {
-                    Image(systemName: flashIcon).font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(m.flash == .off ? .white : accent)
-                }
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape").font(.system(size: 18, weight: .semibold)).foregroundColor(.white)
             }
             if m.mode != .video {
                 Button { m.cycleTimer() } label: {
@@ -198,9 +197,18 @@ struct ContentView: View {
                     .foregroundColor(m.timer > 0 ? accent : .white)
                 }
             }
-            Button { showSettings = true } label: {
-                Image(systemName: "gearshape").font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(.white).padding(.leading, 6)
+            if m.mode != .night && m.mode != .video && m.mode != .longExp && (m.isFront || m.mode == .photo) {
+                Button { m.cycleFlash() } label: {
+                    Image(systemName: flashIcon).font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(m.flash == .off ? .white : accent)
+                }
+            }
+            if m.mode == .video && (m.current?.hasTorch ?? false) {
+                Button { m.torchOn.toggle() } label: {
+                    Image(systemName: m.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(m.torchOn ? accent : .white)
+                }
             }
             if m.mode == .night { Image(systemName: "moon.fill").foregroundColor(accent) }
             Spacer()
@@ -210,6 +218,7 @@ struct ContentView: View {
                 pill("HDR", on: m.hdrOn) { m.hdrOn.toggle() }
             }
             if m.mode != .video { pill("STEADY", on: m.steady) { m.steady.toggle() } }
+            if m.mode == .video { pill("ENHANCE", on: m.videoEnhance) { m.videoEnhance.toggle() } }
         }
         .padding(.horizontal, 20)
     }
@@ -309,7 +318,7 @@ struct ContentView: View {
     }
 
     var modeSelector: some View {
-        HStack(spacing: 26) {
+        HStack(spacing: 18) {
             ForEach(CamMode.allCases, id: \.self) { mode in
                 Button { withAnimation(.easeInOut(duration: 0.2)) { m.setMode(mode) } } label: {
                     Text(mode.rawValue)
@@ -335,6 +344,27 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             Spacer()
+            Button { m.capture() } label: {
+                ZStack {
+                    Circle().stroke(Color.white, lineWidth: 4).frame(width: 78, height: 78)
+                    if m.mode == .video {
+                        RoundedRectangle(cornerRadius: m.recording ? 8 : 32).fill(Color.red)
+                            .frame(width: m.recording ? 30 : 64, height: m.recording ? 30 : 64)
+                            .animation(.easeInOut(duration: 0.2), value: m.recording)
+                    } else {
+                        Circle().fill(Color.white).frame(width: 64, height: 64).opacity(m.busy ? 0.35 : 1)
+                    }
+                    if m.busy {
+                        Circle().trim(from: 0, to: m.progress)
+                            .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            .rotationEffect(.degrees(-90)).frame(width: 78, height: 78)
+                    }
+                }
+            }
+            .buttonStyle(PressStyle())
+            .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                if m.mode == .photo { m.startBurst() }          // hold the shutter: burst, keeps the sharpest frame
+            })
             Spacer()
             Button { animatedFlip() } label: {
                 Image(systemName: "camera.rotate.fill")

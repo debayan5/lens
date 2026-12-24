@@ -34,6 +34,29 @@ struct SettingsView: View {
                     Toggle("Save location in photos", isOn: $m.saveLocation)
                 }
                 Section {
+                    Picker("Frames", selection: $m.burstFrames) {
+                        Text("5").tag(5)
+                        Text("10").tag(10)
+                        Text("20").tag(20)
+                        Text("30").tag(30)
+                    }
+                } header: {
+                    Text("Burst with best shot")
+                } footer: {
+                    Text("Hold the shutter in Photo mode. Lens takes this many quick frames and keeps only the sharpest.")
+                }
+                Section {
+                    Picker("Frames", selection: $m.longFrames) {
+                        Text("12").tag(12)
+                        Text("24").tag(24)
+                        Text("48").tag(48)
+                    }
+                } header: {
+                    Text("Long exposure")
+                } footer: {
+                    Text("LONG mode averages this many aligned frames for silky water and clouds. More frames means a longer effect and a longer wait. Tap the shutter again to stop early.")
+                }
+                Section {
                     Picker("Frames", selection: $m.tripodFrames) {
                         Text("16").tag(16)
                         Text("32").tag(32)
@@ -56,10 +79,19 @@ struct SettingsView: View {
                         Text("Standard").tag(1)
                         Text("Cinematic").tag(2)
                     }
+                    Toggle("Video enhancer", isOn: $m.videoEnhance)
+                    if m.videoEnhance {
+                        Picker("Enhancer starts at", selection: $m.enhanceStart) {
+                            Text("2×").tag(2.0)
+                            Text("5×").tag(5.0)
+                            Text("8×").tag(8.0)
+                            Text("15×").tag(15.0)
+                        }
+                    }
                 } header: {
                     Text("Video")
                 } footer: {
-                    Text("Stronger stabilization crops the picture more. The viewfinder shows the same crop.")
+                    Text("Stronger stabilization crops the picture more. The viewfinder shows the same crop. The enhancer cleans noise and sharpens a video after you stop recording, only when you zoomed to the chosen level or more. It is not the AI model, which is too slow for video.")
                 }
                 Section("Feedback") {
                     Toggle("Shutter sounds", isOn: $m.soundsOn)

@@ -2,6 +2,21 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.15.0",
+      "date": "2026-12-22",
+      "changes": [
+        "Fixed: the shutter button was missing and the build failed. A text replacement while making 1.14 left a stray marker in ContentView.swift and deleted the button. The button is back.",
+        "New safety net: a sanity check now runs at the start of every build and before every zip. It fails in seconds if the code has leftover replacement markers, unbalanced braces, a deleted shutter or controls, files missing from project.yml, or a version that does not match the changelog.",
+        "Top bar: the settings icon and the flash icon swapped places (settings, timer, flash). Everything else in the bar is unchanged.",
+        "Video: the viewfinder now fills the space between the top bar and the controls (it no longer slides into the bottom controls).",
+        "Video: new flashlight (torch) button in the top bar, on the back camera.",
+        "Video enhancer: an ENHANCE button in video mode, and a Settings switch with an 'Enhancer starts at' zoom choice (2x, 5x, 8x, 15x) that appears when it is on. It denoises and sharpens the recording after you stop, when you zoomed that far. It is not the AI model, which is too slow for video.",
+        "Burst with best shot is back: hold the shutter in Photo mode. Set the number of frames (5, 10, 20, 30) in Settings.",
+        "Long exposure is back as the LONG mode: 12, 24 or 48 aligned frames averaged (Settings). Tap the shutter again to stop early.",
+        "The Real-ESRGAN model is now stored in the repo (ml-model folder) the first time it is downloaded, so later builds use that copy instead of fetching it each time. Its BSD 3-Clause licence and attribution stay with it."
+      ]
+    },
+    {
       "version": "1.14.1",
       "date": "2026-12-07",
       "changes": [

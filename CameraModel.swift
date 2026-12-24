@@ -8,7 +8,7 @@ import CoreMotion
 import VideoToolbox
 import CoreML
 
-enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", video = "VIDEO" }
+enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO" }
 
 struct WhatsNew { let version: String; let changes: [String] }
 
@@ -117,6 +117,19 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var nightTrails = false
     private var lastMeta: [String: Any]?
     private var portraitFocus = CGPoint(x: 0.5, y: 0.5)
+    @Published var longFrames: Int = 24 { didSet { UserDefaults.standard.set(longFrames, forKey: "longFrames") } }
+    @Published var burstFrames: Int = 10 { didSet { UserDefaults.standard.set(burstFrames, forKey: "burstFrames") } }
+    @Published var videoEnhance = false { didSet { UserDefaults.standard.set(videoEnhance, forKey: "videoEnhance") } }
+    @Published var enhanceStart: Double = 5 { didSet { UserDefaults.standard.set(enhanceStart, forKey: "enhanceStart") } }
+    @Published var enhancing = false
+    @Published var torchOn = false { didSet { applyTorch() } }
+    private var nightLong = false
+    private var burstOn = false
+    private var burstCount = 0
+    private var burstBest: CIImage?
+    private var burstBestScore: Float = 0
+    private var burstO: Int32 = 6
+    private var recordMaxZoom = 1.0
     @Published var tripodFrames: Int = 64 { didSet { UserDefaults.standard.set(tripodFrames, forKey: "tripodFrames") } }
     private var recTimer: Timer?
     private var hdrBurstOn = false
@@ -141,6 +154,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         starTrails = d.object(forKey: "starTrails") as? Bool ?? false
         videoStab = d.object(forKey: "videoStab") as? Int ?? 1
         saveLocation = d.object(forKey: "saveLocation") as? Bool ?? false
+        longFrames = d.object(forKey: "longFrames") as? Int ?? 24
+        burstFrames = d.object(forKey: "burstFrames") as? Int ?? 10
+        videoEnhance = d.object(forKey: "videoEnhance") as? Bool ?? false
+        enhanceStart = d.object(forKey: "enhanceStart") as? Double ?? 5
     }
     private var lastFocusNorm = CGPoint(x: 0.5, y: 0.5)
 
@@ -288,6 +305,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 self.updateMotionNeed()
                 self.faceRect = nil; self.eyePoint = nil; self.locked = false
                 self.applyBias()
+                if self.mode == .video && self.torchOn { self.applyTorch() }
                 if let c = self.previewLayer?.connection, c.isVideoStabilizationSupported {
                     c.preferredVideoStabilizationMode = video ? vstab : .auto      // steadier viewfinder; in video it matches the recording crop
                 }
@@ -355,8 +373,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     func toggleApple() { appleProc.toggle(); if appleProc { rawMode = false }; reselect() }
 
     func setMode(_ m: CamMode) {
-        guard m != mode, !busy, !recording else { return }
+        guard m != mode, !busy, !recording, !enhancing else { return }
         mode = m
+        if m != .video && torchOn { torchOn = false }
         Haptic.select()
         updateMotionNeed()
         faceRect = nil; eyePoint = nil
@@ -368,7 +387,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     func flip() {
-        guard !busy, !recording else { return }
+        guard !busy, !recording, !enhancing else { return }
         if isFront { selectBack() }
         else if let f = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) { select(f) }
     }
@@ -462,7 +481,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             try? d.lockForConfiguration()
             d.videoZoomFactor = dz
             d.unlockForConfiguration()
-            DispatchQueue.main.async { self.zoom = t; self.softScale = t / dz; self.flashZoom(); self.updateMotionNeed() }   // ...the viewfinder crops the rest
+            DispatchQueue.main.async {
+                self.zoom = t; self.softScale = t / dz; self.flashZoom(); self.updateMotionNeed()
+                if self.recording { self.recordMaxZoom = max(self.recordMaxZoom, self.displayZoom) }
+            }   // ...the viewfinder crops the rest
         }
     }
 
@@ -617,11 +639,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     func toggleRecording() {
         if movieOut.isRecording { movieOut.stopRecording(); return }
+        guard !enhancing else { return }
         guard session.outputs.contains(movieOut) else { note("Video is not ready"); return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("lens-\(Int(Date().timeIntervalSince1970)).mov")
         queue.async { self.movieOut.startRecording(to: url, recordingDelegate: self) }
         Haptic.impact(.medium)
         recording = true
+        recordMaxZoom = displayZoom
         recordSeconds = 0
         recTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.recordSeconds += 1 }
     }
@@ -638,7 +662,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     func capture() {
         if mode == .video { toggleRecording(); return }
-        if busy && nightTripod { nightStop = true; return }          // stop a long tripod stack early and use what is captured
+        if busy && (nightTripod || nightLong) { nightStop = true; return }          // stop a long stack early and use what is captured
         if countdown > 0 { cancelCountdown(); return }                           // tap again to cancel the timer
         if waiting { waiting = false; updateMotionNeed(); return }                 // tap again to cancel steady wait
         guard !busy else { return }
@@ -659,6 +683,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         captureApple = appleProc && mode == .photo
         Haptic.impact(.medium)
         if mode == .night { startNight(); return }
+        if mode == .longExp { startLong(); return }
         let raw = rawMode && mode == .photo, fl = flash, m = mode
         let screen = isFront && needsFlash()
         let apple = captureApple
@@ -735,8 +760,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             guard let pb = photo.pixelBuffer else { self.fail(); return }
             if self.zoomBurstOn { self.zoomStep(photo, pb); return }
             if self.hdrBurstOn { self.hdrStep(photo, pb); return }
+            if self.burstOn { self.burstStep(photo, pb); return }
             switch self.captureMode {
-            case .night: self.nightStep(photo, pb)
+            case .night, .longExp: self.nightStep(photo, pb)
             case .portrait, .video: break
             case .photo: self.savePNG(self.mirror(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo))))
             }
@@ -882,6 +908,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private func startNight() {
         busy = true; progress = 0
         nightTripod = tripodReady                    // phone is completely still: longer frames, more of them
+        nightLong = false
         nightTrails = starTrails && nightTripod
         nightFrames = nightTripod ? tripodFrames : 8      // astro style: many frames stacked
         nightStop = false
@@ -914,7 +941,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private func nightStep(_ photo: AVCapturePhoto, _ pb: CVPixelBuffer) {
         var f = CIImage(cvPixelBuffer: pb)
         if let ref = nightRef, let acc = nightAcc {
-            if nightTripod {
+            if nightTripod || nightLong {
                 if !nightTrails { f = alignHDR(f, to: ref) }     // quick quarter-size alignment; star trails need none
             } else {
                 let req = VNTranslationalImageRegistrationRequest(targetedCIImage: f, options: [:])
@@ -936,8 +963,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 mix.time = Float(1.0 / Double(nightCount + 1))
                 merged = mix.outputImage
             }
-            if let out = merged, let flat = flatten(out, ref.extent, high: nightTripod) { nightAcc = flat }
-        } else if let flat = flatten(f, f.extent, high: nightTripod) {
+            if let out = merged, let flat = flatten(out, ref.extent, high: nightTripod || nightLong) { nightAcc = flat }
+        } else if let flat = flatten(f, f.extent, high: nightTripod || nightLong) {
             nightRef = flat; nightAcc = flat; nightO = orient(photo)
         }
         nightCount += 1
@@ -949,7 +976,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private func nightFinish() {
         Sounds.shared.nightEnd()
         let wasTripod = nightTripod
-        nightTrails = false
+        let wasLong = nightLong
+        nightLong = false; nightTrails = false
+        if wasLong { DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false } }
         if nightTripod {
             nightTripod = false
             restoreAutoExposure()
@@ -961,16 +990,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         var img = acc.cropped(to: r).transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
 
         let nr = CIFilter.noiseReduction()
-        nr.inputImage = img; nr.noiseLevel = wasTripod ? 0.005 : 0.015; nr.sharpness = 0.5
+        nr.inputImage = img; nr.noiseLevel = wasLong ? 0.002 : (wasTripod ? 0.005 : 0.015); nr.sharpness = 0.5
         img = nr.outputImage ?? img
         let ex = CIFilter.exposureAdjust()
-        ex.inputImage = img; ex.ev = 0.6 + (wasTripod ? Float(min(max(log2(tripodGain), 0), 3)) : 0)
+        ex.inputImage = img; ex.ev = wasLong ? 0 : 0.6 + (wasTripod ? Float(min(max(log2(tripodGain), 0), 3)) : 0)
         img = ex.outputImage ?? img
         let hs = CIFilter.highlightShadowAdjust()
-        hs.inputImage = img; hs.shadowAmount = 0.9; hs.highlightAmount = 0.9
+        hs.inputImage = img; hs.shadowAmount = wasLong ? 0 : 0.9; hs.highlightAmount = wasLong ? 1 : 0.9
         img = hs.outputImage ?? img
         let vb = CIFilter.vibrance()
-        vb.inputImage = img; vb.amount = 0.25
+        vb.inputImage = img; vb.amount = wasLong ? 0 : 0.25
         img = vb.outputImage ?? img
 
         savePNG(mirror(img.oriented(forExifOrientation: nightO)))
@@ -981,6 +1010,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private func fail() {
         zoomBurstOn = false
         hdrBurstOn = false
+        burstOn = false
+        nightLong = false
         DispatchQueue.main.async { self.busy = false; self.processing = false; self.updateMotionNeed(); self.note("Capture failed") }
     }
 
@@ -1155,14 +1186,15 @@ extension CameraModel: AVCaptureFileOutputRecordingDelegate {
         let gen = AVAssetImageGenerator(asset: AVAsset(url: outputFileURL))
         gen.appliesPreferredTrackTransform = true
         if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) { setThumb(CIImage(cgImage: cg)) }
-        LensSave.asset({ req in
-            req.addResource(with: .video, fileURL: outputFileURL, options: nil)
-            req.creationDate = Date()
-            if self.saveLocation, let loc = LocationProvider.shared.recent { req.location = loc }
-        }, done: { ok in
-            try? FileManager.default.removeItem(at: outputFileURL)
-            DispatchQueue.main.async { self.note(ok ? "Saved" : "Save failed") }
-        })
+        if videoEnhance && recordMaxZoom >= enhanceStart {
+            DispatchQueue.main.async { self.enhancing = true }
+            enhanceVideo(outputFileURL) { enhanced in
+                DispatchQueue.main.async { self.enhancing = false }
+                self.saveVideo(enhanced ?? outputFileURL, cleanup: [outputFileURL, enhanced])
+            }
+        } else {
+            saveVideo(outputFileURL, cleanup: [outputFileURL])
+        }
     }
 }
 
@@ -1773,5 +1805,108 @@ extension CameraModel {
         vb.mask = soft
         vb.radius = Float(e.width * (0.004 + blurLevel * 0.026))
         return (vb.outputImage ?? img).cropped(to: e)
+    }
+}
+
+// MARK: Burst, long exposure, torch and the video enhancer
+
+extension CameraModel {
+    // Burst with best shot: hold the shutter, the sharpest frame is kept
+    func startBurst() {
+        guard mode == .photo, !busy, !recording, countdown == 0, !waiting else { return }
+        captureMode = .photo
+        captureApple = false
+        busy = true; progress = 0
+        burstOn = true; burstCount = 0; burstBest = nil; burstBestScore = 0
+        Haptic.impact(.medium)
+        Sounds.shared.shutter()
+        proc.async { self.nightGrab() }
+    }
+
+    fileprivate func burstStep(_ photo: AVCapturePhoto, _ pb: CVPixelBuffer) {
+        let f = CIImage(cvPixelBuffer: pb)
+        let s = sharpness(f)
+        if burstBest == nil || s > burstBestScore, let flat = flatten(f, f.extent) {   // keep a private copy of the sharpest frame
+            burstBest = flat; burstBestScore = s; burstO = orient(photo)
+        }
+        burstCount += 1
+        let p = Double(burstCount) / Double(burstFrames)
+        DispatchQueue.main.async { self.progress = p }
+        if burstCount < burstFrames { nightGrab() } else { burstFinish() }
+    }
+
+    fileprivate func burstFinish() {
+        burstOn = false
+        if let best = burstBest { savePNG(mirror(best.oriented(forExifOrientation: burstO))) }
+        burstBest = nil
+        DispatchQueue.main.async { self.busy = false; self.progress = 0 }
+    }
+
+    // Long exposure: many aligned frames averaged (silky water, clouds, light trails)
+    fileprivate func startLong() {
+        busy = true; progress = 0
+        nightLong = true
+        nightTripod = false
+        nightFrames = longFrames
+        nightStop = false
+        tripodRunning = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        Sounds.shared.nightStart()
+        proc.async {
+            self.nightAcc = nil; self.nightRef = nil; self.nightCount = 0
+            self.nightGrab()
+        }
+    }
+
+    // Video torch (flashlight)
+    func applyTorch() {
+        let on = torchOn
+        queue.async {
+            guard let d = self.device, d.hasTorch else { return }
+            try? d.lockForConfiguration()
+            if on {
+                if d.isTorchModeSupported(.on) { d.torchMode = .on }
+            } else if d.isTorchModeSupported(.off) {
+                d.torchMode = .off
+            }
+            d.unlockForConfiguration()
+        }
+    }
+
+    // Video enhancer: a denoise and sharpen pass applied to the recording (not the AI model: that is far too slow for video)
+    fileprivate func enhanceVideo(_ url: URL, done: @escaping (URL?) -> Void) {
+        let asset = AVURLAsset(url: url)
+        let comp = AVMutableVideoComposition(asset: asset, applyingCIFiltersWithHandler: { req in
+            let src = req.sourceImage.clampedToExtent()
+            let nr = CIFilter.noiseReduction()
+            nr.inputImage = src
+            nr.noiseLevel = 0.012
+            nr.sharpness = 0.7
+            let us = CIFilter.unsharpMask()
+            us.inputImage = nr.outputImage ?? src
+            us.radius = 2.2
+            us.intensity = 0.7
+            req.finish(with: (us.outputImage ?? src).cropped(to: req.sourceImage.extent), context: nil)
+        })
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHEVCHighestQuality) else {
+            done(nil)
+            return
+        }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("lens-enh-\(Int(Date().timeIntervalSince1970)).mov")
+        session.outputURL = out
+        session.outputFileType = .mov
+        session.videoComposition = comp
+        session.exportAsynchronously { done(session.status == .completed ? out : nil) }
+    }
+
+    fileprivate func saveVideo(_ url: URL, cleanup: [URL?]) {
+        LensSave.asset({ req in
+            req.addResource(with: .video, fileURL: url, options: nil)
+            req.creationDate = Date()
+            if self.saveLocation, let loc = LocationProvider.shared.recent { req.location = loc }
+        }, done: { ok in
+            cleanup.compactMap { $0 }.forEach { try? FileManager.default.removeItem(at: $0) }
+            DispatchQueue.main.async { self.note(ok ? "Saved" : "Save failed") }
+        })
     }
 }
