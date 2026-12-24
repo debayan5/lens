@@ -11,21 +11,31 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Sanity check (fails in seconds if the code is broken)
+        run: python3 scripts/sanity_check.py
       - name: Generate app icon
         run: swift make_icon.swift
-      - name: Fetch Real-ESRGAN x4plus (Core ML)
+      - name: Get Real-ESRGAN x4plus (Core ML)
         continue-on-error: true            # if this fails the app still builds and uses Apple's model
         run: |
           set -e
-          mkdir -p Models
-          curl -fL --retry 3 -o /tmp/esrgan.zip "https://huggingface.co/ddutchie/archwiz-upscalers/resolve/main/RealESRGAN_x4plus.mlpackage.zip"
-          echo "334365e076db20f6df0ad8c80ca854443fb61e3c382cc7fb19779d24052211d9  /tmp/esrgan.zip" | shasum -a 256 -c -
-          rm -rf /tmp/esrgan && mkdir /tmp/esrgan && unzip -q /tmp/esrgan.zip -d /tmp/esrgan
+          mkdir -p Models ml-model
+          ZIP=ml-model/RealESRGAN_x4plus.mlpackage.zip
+          SHA=334365e076db20f6df0ad8c80ca854443fb61e3c382cc7fb19779d24052211d9
+          if [ -f "$ZIP" ] && echo "$SHA  $ZIP" | shasum -a 256 -c - >/dev/null 2>&1; then
+            echo "Using the model stored in the repo (no download needed)"
+          else
+            echo "Model is not in the repo yet: downloading it once and saving it to ml-model/ for next time"
+            curl -fL --retry 3 -o "$ZIP" "https://huggingface.co/ddutchie/archwiz-upscalers/resolve/main/RealESRGAN_x4plus.mlpackage.zip"
+            echo "$SHA  $ZIP" | shasum -a 256 -c -
+          fi
+          rm -rf /tmp/esrgan && mkdir /tmp/esrgan && unzip -q "$ZIP" -d /tmp/esrgan
           PKG=$(find /tmp/esrgan -name "RealESRGAN_x4plus.mlpackage" -type d | head -1)
           xcrun coremlcompiler compile "$PKG" Models/
           LIC=$(find /tmp/esrgan -name "LICENSE.txt" | head -1); [ -n "$LIC" ] && cp "$LIC" Models/RealESRGAN-LICENSE.txt || true
           ATT=$(find /tmp/esrgan -name "ATTRIBUTION.txt" | head -1); [ -n "$ATT" ] && cp "$ATT" Models/RealESRGAN-ATTRIBUTION.txt || true
-          ls -la Models
+          printf 'Real-ESRGAN x4plus, Core ML conversion.\nOriginal model: Real-ESRGAN by Xintao Wang et al., BSD 3-Clause, Copyright (c) 2021 Xintao Wang.\nConverted and shared by ddutchie (huggingface.co/ddutchie/archwiz-upscalers).\nThe full licence and attribution files are inside RealESRGAN_x4plus.mlpackage.zip and must stay with any copy of it.\n' > ml-model/NOTICE.txt
+          ls -la Models ml-model
       - run: brew install xcodegen
       - run: xcodegen generate
       - name: Build unsigned
@@ -117,6 +127,7 @@ jobs:
           git config user.email "actions@github.com"
           git rm -q --ignore-unmatch esign.json CHANGELOG.md
           git add source.json icon.png
+          if [ -d ml-model ]; then git add ml-model; fi
           git commit -m "Update source to $VER" || true
           git pull --rebase
           git push
