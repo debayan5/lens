@@ -1,7 +1,0 @@
-.DS_Store
-Lens.xcodeproj/
-build/
-Models/
-Payload/
-Lens.ipa
-Assets.xcassets/
