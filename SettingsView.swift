@@ -1,6 +1,6 @@
 import SwiftUI
 
-// A row that opens a small popup list; the selected option and its tick are drawn in the app's yellow
+// A row that opens a small popup anchored to the row; the selected option and its tick are drawn in the app's yellow
 struct OptionRow<T: Hashable>: View {
     let title: String
     let options: [(label: String, value: T)]
@@ -18,45 +18,93 @@ struct OptionRow<T: Hashable>: View {
                 Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundColor(.secondary)
             }
         }
-        .sheet(isPresented: $open) {
-            OptionSheet(title: title, options: options, selection: $selection)
-                .presentationDetents([.height(CGFloat(min(options.count, 6)) * 52 + 90)])
+        .popover(isPresented: $open) {
+            OptionList(options: options, selection: $selection) { open = false }
+                .modifier(CompactPopover())
         }
     }
 }
 
-struct OptionSheet<T: Hashable>: View {
-    let title: String
+struct OptionList<T: Hashable>: View {
     let options: [(label: String, value: T)]
     @Binding var selection: T
-    @Environment(\.dismiss) private var dismiss
+    var onPick: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(title).font(.headline).padding(.top, 22).padding(.bottom, 12)
-            ForEach(Array(options.enumerated()), id: \.offset) { _, o in
+            ForEach(Array(options.enumerated()), id: \.offset) { i, o in
                 let on = o.value == selection
                 Button {
                     selection = o.value
-                    dismiss()
+                    Haptic.select()
+                    onPick()
                 } label: {
-                    HStack {
+                    HStack(spacing: 16) {
                         Text(o.label)
                             .fontWeight(on ? .semibold : .regular)
                             .foregroundColor(on ? Theme.accent : .primary)
-                        Spacer()
-                        if on { Image(systemName: "checkmark").fontWeight(.semibold).foregroundColor(Theme.accent) }
+                        Spacer(minLength: 24)
+                        if on {
+                            Image(systemName: "checkmark").font(.subheadline.weight(.bold)).foregroundColor(Theme.accent)
+                        }
                     }
-                    .padding(.horizontal, 24)
-                    .frame(height: 52)
+                    .padding(.horizontal, 18)
+                    .frame(height: 46)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Divider().padding(.leading, 24)
+                if i < options.count - 1 { Divider() }
             }
-            Spacer(minLength: 0)
         }
+        .frame(minWidth: 190)
+        .padding(.vertical, 4)
         .preferredColorScheme(.dark)
+    }
+}
+
+// On iPhone a popover normally becomes a bottom sheet; this keeps it as a small bubble next to the row
+struct CompactPopover: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationCompactAdaptation(.popover)
+        } else {
+            content
+        }
+    }
+}
+
+// A glossy pill switch: yellow gradient with a soft glow when on
+struct PremiumToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer()
+            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(configuration.isOn
+                          ? LinearGradient(colors: [Theme.accent, Color(red: 1.0, green: 0.62, blue: 0.0)], startPoint: .leading, endPoint: .trailing)
+                          : LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.08)], startPoint: .top, endPoint: .bottom))
+                    .overlay(Capsule().stroke(Color.white.opacity(configuration.isOn ? 0.35 : 0.14), lineWidth: 1))
+                    .shadow(color: Theme.accent.opacity(configuration.isOn ? 0.55 : 0), radius: 9, y: 1)
+                    .frame(width: 56, height: 33)
+                Circle()
+                    .fill(LinearGradient(colors: [Color.white, Color(white: 0.9)], startPoint: .top, endPoint: .bottom))
+                    .overlay(
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundColor(Color(red: 0.85, green: 0.5, blue: 0.0))
+                            .opacity(configuration.isOn ? 1 : 0)
+                    )
+                    .frame(width: 27, height: 27)
+                    .shadow(color: .black.opacity(0.35), radius: 3, y: 1.5)
+                    .padding(3)
+            }
+            .animation(.spring(response: 0.32, dampingFraction: 0.72), value: configuration.isOn)
+            .onTapGesture {
+                Haptic.select()
+                configuration.isOn.toggle()
+            }
+        }
     }
 }
 
@@ -170,6 +218,7 @@ struct SettingsView: View {
                 }
             }
             .tint(Theme.accent)
+            .toggleStyle(PremiumToggleStyle())
             .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

@@ -1,6 +1,7 @@
 import UIKit
 import SwiftUI
 import Photos
+import VisionKit
 import CoreLocation
 
 // Haptics that respect the Settings switch
@@ -121,4 +122,44 @@ enum ChangelogStore {
                                   changes: v["changes"] as? [String] ?? [])
         }
     }
+}
+
+// Apple's document scanner (edge detection, perspective fix, multi-page)
+struct DocumentScanner: UIViewControllerRepresentable {
+    var onDone: ([UIImage]) -> Void
+
+    func makeCoordinator() -> Coord { Coord(onDone) }
+
+    func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
+        let v = VNDocumentCameraViewController()
+        v.delegate = context.coordinator
+        return v
+    }
+
+    func updateUIViewController(_ v: VNDocumentCameraViewController, context: Context) {}
+
+    final class Coord: NSObject, VNDocumentCameraViewControllerDelegate {
+        let onDone: ([UIImage]) -> Void
+        init(_ d: @escaping ([UIImage]) -> Void) { onDone = d }
+        func documentCameraViewController(_ c: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
+            onDone((0..<scan.pageCount).map { scan.imageOfPage(at: $0) })
+        }
+        func documentCameraViewControllerDidCancel(_ c: VNDocumentCameraViewController) { onDone([]) }
+        func documentCameraViewController(_ c: VNDocumentCameraViewController, didFailWithError error: Error) { onDone([]) }
+    }
+}
+
+func makePDF(_ images: [UIImage]) -> URL? {
+    guard let first = images.first else { return nil }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("Lens-scan-\(Int(Date().timeIntervalSince1970)).pdf")
+    let r = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: first.size))
+    do {
+        try r.writePDF(to: url) { ctx in
+            for i in images {
+                ctx.beginPage(withBounds: CGRect(origin: .zero, size: i.size), pageInfo: [:])
+                i.draw(at: .zero)
+            }
+        }
+        return url
+    } catch { return nil }
 }

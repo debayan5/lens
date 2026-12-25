@@ -8,11 +8,11 @@ import CoreMotion
 import VideoToolbox
 import CoreML
 
-enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO" }
+enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO", scan = "SCAN" }
 
 extension CamMode {
     // Modes tucked into the "::" popup next to the mode selector. More will be added here.
-    var isExtra: Bool { self == .longExp }
+    var isExtra: Bool { self == .longExp || self == .scan }
     static var mainModes: [CamMode] { allCases.filter { !$0.isExtra } }
     static var extraModes: [CamMode] { allCases.filter { $0.isExtra } }
 
@@ -22,6 +22,7 @@ extension CamMode {
         case .portrait: return "Portrait"
         case .night: return "Low light"
         case .longExp: return "Long exposure"
+        case .scan: return "Document scan"
         case .video: return "Video"
         }
     }
@@ -29,6 +30,7 @@ extension CamMode {
     var blurb: String {
         switch self {
         case .longExp: return "Silky water, clouds and light trails from many aligned frames"
+        case .scan: return "Scan pages: automatic edges, flattened, saved as images and a PDF"
         default: return ""
         }
     }
@@ -36,6 +38,7 @@ extension CamMode {
     var icon: String {
         switch self {
         case .longExp: return "water.waves"
+        case .scan: return "doc.text.viewfinder"
         default: return "camera"
         }
     }
@@ -410,6 +413,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         Haptic.select()
         updateMotionNeed()
         faceRect = nil; eyePoint = nil
+        if m == .scan { return }                       // the document scanner takes over the camera
         if m == .video {
             AVCaptureDevice.requestAccess(for: .audio) { _ in
                 DispatchQueue.main.async { if !self.isFront { self.selectBack() } else { self.reselect() } }
@@ -694,6 +698,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     func capture() {
         if mode == .video { toggleRecording(); return }
+        if mode == .scan { return }
         if busy && (nightTripod || nightLong) { nightStop = true; return }          // stop a long stack early and use what is captured
         if countdown > 0 { cancelCountdown(); return }                           // tap again to cancel the timer
         if waiting { waiting = false; updateMotionNeed(); return }                 // tap again to cancel steady wait
@@ -795,7 +800,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             if self.burstOn { self.burstStep(photo, pb); return }
             switch self.captureMode {
             case .night, .longExp: self.nightStep(photo, pb)
-            case .portrait, .video: break
+            case .portrait, .video, .scan: break
             case .photo: self.savePNG(self.mirror(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo))))
             }
         }
@@ -1940,5 +1945,30 @@ extension CameraModel {
             cleanup.compactMap { $0 }.forEach { try? FileManager.default.removeItem(at: $0) }
             DispatchQueue.main.async { self.note(ok ? "Saved" : "Save failed") }
         })
+    }
+}
+
+// MARK: Document scan result
+
+extension CameraModel {
+    func finishScan(_ images: [UIImage]) {
+        setMode(.photo)
+        guard !images.isEmpty else { return }
+        let pdf = makePDF(images)
+        func saveNext(_ i: Int) {
+            guard i < images.count else {
+                note("Saved \(images.count) page\(images.count == 1 ? "" : "s")")
+                if let u = pdf { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { presentShare([u]) } }
+                return
+            }
+            guard let d = images[i].pngData() else { saveNext(i + 1); return }
+            LensSave.asset({ req in
+                let o = PHAssetResourceCreationOptions()
+                o.uniformTypeIdentifier = "public.png"
+                req.addResource(with: .photo, data: d, options: o)
+                req.creationDate = Date()
+            }, done: { _ in DispatchQueue.main.async { saveNext(i + 1) } })
+        }
+        saveNext(0)
     }
 }

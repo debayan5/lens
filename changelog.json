@@ -2,6 +2,19 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.17.0",
+      "date": "2026-12-24",
+      "changes": [
+        "Mode selector: the more-modes button now sits at the very left, a white circle with black dots.",
+        "Top bar: a little more space between the settings, timer and flash icons, and the same space in every mode.",
+        "Gallery: double tap a photo to zoom in and out, and drag to move around a zoomed photo.",
+        "Gallery: a new Select button lets you pick several photos and delete them together. iOS always asks once to confirm a delete and apps cannot skip that, so deleting many at once means one confirmation instead of one per photo.",
+        "Settings: options open in a small popup next to the row again (not from the bottom), with the selected option and its tick in yellow.",
+        "Settings: new glossy pill switches with a yellow gradient and a soft glow.",
+        "New mode: Document scan, in the more-modes popup. It opens Apple's scanner (automatic edges, flattened pages, several pages), saves the pages to the Lens album and offers a PDF in the share sheet."
+      ]
+    },
+    {
       "version": "1.16.0",
       "date": "2026-12-23",
       "changes": [

@@ -46,6 +46,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var showExtras = false
+    @State private var showScanner = false
     private let accent = Color(red: 1.0, green: 0.8, blue: 0.0)
 
     var body: some View {
@@ -69,6 +70,14 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { m.whatsNew != nil }, set: { if !$0 { m.dismissWhatsNew() } })) { whatsNewSheet }
         .sheet(isPresented: $showSettings) { SettingsView(m: m) }
         .sheet(isPresented: $showExtras) { extrasSheet }
+        .fullScreenCover(isPresented: $showScanner) {
+            DocumentScanner { images in
+                showScanner = false
+                m.finishScan(images)
+            }
+            .ignoresSafeArea()
+        }
+        .onChange(of: m.mode) { new in if new == .scan { showScanner = true } }
         .fullScreenCover(isPresented: $showGallery) { GalleryView() }
     }
 
@@ -187,42 +196,45 @@ struct ContentView: View {
     // MARK: Bars
 
     var topBar: some View {
-        HStack(spacing: 8) {
-            Button { showSettings = true } label: {
-                Image(systemName: "gearshape").font(.system(size: 18, weight: .semibold)).foregroundColor(.white)
-            }
-            if m.mode != .video {
-                Button { m.cycleTimer() } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "timer").font(.system(size: 18, weight: .semibold))
-                        if m.timer > 0 { Text("\(m.timer)s").font(.system(size: 12, weight: .bold)) }
+        HStack(spacing: 0) {
+            HStack(spacing: 14) {                              // same gap between these icons in every mode
+                Button { showSettings = true } label: {
+                    Image(systemName: "gearshape").font(.system(size: 18, weight: .semibold)).foregroundColor(.white)
+                }
+                if m.mode != .video && m.mode != .scan {
+                    Button { m.cycleTimer() } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "timer").font(.system(size: 18, weight: .semibold))
+                            if m.timer > 0 { Text("\(m.timer)s").font(.system(size: 12, weight: .bold)) }
+                        }
+                        .foregroundColor(m.timer > 0 ? accent : .white)
                     }
-                    .foregroundColor(m.timer > 0 ? accent : .white)
                 }
-            }
-            if m.mode != .night && m.mode != .video && m.mode != .longExp && (m.isFront || m.mode == .photo) {
-                Button { m.cycleFlash() } label: {
-                    Image(systemName: flashIcon).font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(m.flash == .off ? .white : accent)
+                if m.mode != .night && m.mode != .video && m.mode != .longExp && m.mode != .scan && (m.isFront || m.mode == .photo) {
+                    Button { m.cycleFlash() } label: {
+                        Image(systemName: flashIcon).font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(m.flash == .off ? .white : accent)
+                    }
                 }
-            }
-            if m.mode == .video && (m.current?.hasTorch ?? false) {
-                Button { m.torchOn.toggle() } label: {
-                    Image(systemName: m.torchOn ? "bolt.fill" : "bolt.slash.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(m.torchOn ? accent : .white)
+                if m.mode == .video && (m.current?.hasTorch ?? false) {
+                    Button { m.torchOn.toggle() } label: {
+                        Image(systemName: m.torchOn ? "bolt.fill" : "bolt.slash.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(m.torchOn ? accent : .white)
+                    }
                 }
-                .padding(.leading, 12)
+                if m.mode == .night { Image(systemName: "moon.fill").foregroundColor(accent) }
             }
-            if m.mode == .night { Image(systemName: "moon.fill").foregroundColor(accent) }
-            Spacer()
-            if m.mode == .photo {
-                pill(m.rawMode ? "RAW" : (m.appleProc ? "HEIC" : "PNG"), on: m.rawMode) { m.toggleRaw() }
-                pill("APPLE", on: m.appleProc) { m.toggleApple() }
-                pill("HDR", on: m.hdrOn) { m.hdrOn.toggle() }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                if m.mode == .photo {
+                    pill(m.rawMode ? "RAW" : (m.appleProc ? "HEIC" : "PNG"), on: m.rawMode) { m.toggleRaw() }
+                    pill("APPLE", on: m.appleProc) { m.toggleApple() }
+                    pill("HDR", on: m.hdrOn) { m.hdrOn.toggle() }
+                }
+                if m.mode != .video && m.mode != .scan { pill("STEADY", on: m.steady) { m.steady.toggle() } }
+                if m.mode == .video { pill("ENHANCE", on: m.videoEnhance) { m.videoEnhance.toggle() } }
             }
-            if m.mode != .video { pill("STEADY", on: m.steady) { m.steady.toggle() } }
-            if m.mode == .video { pill("ENHANCE", on: m.videoEnhance) { m.videoEnhance.toggle() } }
         }
         .padding(.horizontal, 20)
     }
@@ -347,35 +359,40 @@ struct ContentView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 20)
-        .presentationDetents([.height(300)])
+        .presentationDetents([.height(CGFloat(130 + CamMode.extraModes.count * 92))])
         .preferredColorScheme(.dark)
     }
 
     var modeSelector: some View {
-        HStack(spacing: 18) {
-            Button { showExtras = true } label: {
-                ZStack {
-                    Circle().stroke(m.mode.isExtra ? accent : Color.white.opacity(0.7), lineWidth: 1.5)
-                        .background(Circle().fill(m.mode.isExtra ? accent : Color.clear))
-                    VStack(spacing: 3) {
-                        HStack(spacing: 3) { modeDot; modeDot }
-                        HStack(spacing: 3) { modeDot; modeDot }
+        ZStack {
+            HStack(spacing: 14) {
+                ForEach(CamMode.mainModes, id: \.self) { mode in
+                    Button { withAnimation(.easeInOut(duration: 0.2)) { m.setMode(mode) } } label: {
+                        Text(mode.rawValue)
+                            .font(.system(size: 13, weight: .semibold)).kerning(0.8)
+                            .foregroundColor(m.mode == mode ? accent : .white.opacity(0.7))
                     }
                 }
-                .frame(width: 30, height: 30)
             }
-            ForEach(CamMode.mainModes, id: \.self) { mode in
-                Button { withAnimation(.easeInOut(duration: 0.2)) { m.setMode(mode) } } label: {
-                    Text(mode.rawValue)
-                        .font(.system(size: 13, weight: .semibold)).kerning(0.8)
-                        .foregroundColor(m.mode == mode ? accent : .white.opacity(0.7))
+            HStack {                                           // the "more modes" button sits at the very left
+                Button { showExtras = true } label: {
+                    ZStack {
+                        Circle().fill(Color.white)
+                        VStack(spacing: 4) {
+                            HStack(spacing: 4) { modeDot; modeDot; modeDot }
+                            HStack(spacing: 4) { modeDot; modeDot; modeDot }
+                        }
+                    }
+                    .frame(width: 32, height: 32)
                 }
+                Spacer()
             }
+            .padding(.leading, 20)
         }
     }
 
     var modeDot: some View {
-        Circle().fill(m.mode.isExtra ? Color.black : Color.white.opacity(0.85)).frame(width: 4, height: 4)
+        Circle().fill(Color.black).frame(width: 4, height: 4)
     }
 
     var bottomBar: some View {
