@@ -60,13 +60,21 @@ jobs:
         run: |
           export VER=$(grep -m1 MARKETING_VERSION project.yml | sed 's/.*"\(.*\)".*/\1/')
           export SIZE=$(stat -f%z Lens.ipa)
+          python3 - <<'PY'
+          import json, os
+          ver = os.environ["VER"]
+          ch = json.load(open("changelog.json"))
+          entry = next((v for v in ch["versions"] if v["version"] == ver), ch["versions"][0])
+          lines = ["## Lens " + ver, ""] + ["- " + c for c in entry["changes"]]
+          open("release-notes.md", "w").write("\n".join(lines) + "\n")
+          PY
           TAG="v$VER"
           # Keep the release if it exists (replace the file), create it if not; never delete first
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" Lens.ipa --clobber
-            gh release edit "$TAG" --draft=false --title "Lens $VER"
+            gh release edit "$TAG" --draft=false --title "Lens $VER" --notes-file release-notes.md
           else
-            gh release create "$TAG" Lens.ipa --title "Lens $VER" --notes "Lens $VER"
+            gh release create "$TAG" Lens.ipa --title "Lens $VER" --notes-file release-notes.md
           fi
           # Stop here (before touching source.json) unless the IPA really is attached
           gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "Lens.ipa"
