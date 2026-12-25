@@ -18,18 +18,18 @@
       "tintColor": "FFCC00",
       "beta": false,
       "screenshotURLs": [],
-      "version": "1.16.0",
+      "version": "1.17.0",
       "versionDate": "2026-12-25",
-      "versionDescription": "- Settings: switches, sliders and the Done button now use the app's yellow. Options such as 5x or 10x open a popup list where the selected option and its tick are yellow.\n- Settings: the explanation text under each section is gone. Tap Version in About to see the full changelog, with the build number of the installed version. Credits for the AI model's authors and for Debayan are at the very bottom.\n- Video: the flash icon matches the Photo mode icon, and there is a little more space between Settings and flash.\n- Video: with the flash switched on, the torch now lights only while a video is being recorded.\n- Mode selector: a round :: button at the left opens a popup of extra modes. Long exposure moved there, and more modes will be added there soon. While an extra mode is active, the button turns yellow and its name shows at the top of the viewfinder.\n- GitHub releases now include the changelog for that version as the release notes.",
-      "size": 31861048,
-      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.16.0/Lens.ipa",
+      "versionDescription": "- Mode selector: the more-modes button now sits at the very left, a white circle with black dots.\n- Top bar: a little more space between the settings, timer and flash icons, and the same space in every mode.\n- Gallery: double tap a photo to zoom in and out, and drag to move around a zoomed photo.\n- Gallery: a new Select button lets you pick several photos and delete them together. iOS always asks once to confirm a delete and apps cannot skip that, so deleting many at once means one confirmation instead of one per photo.\n- Settings: options open in a small popup next to the row again (not from the bottom), with the selected option and its tick in yellow.\n- Settings: new glossy pill switches with a yellow gradient and a soft glow.\n- New mode: Document scan, in the more-modes popup. It opens Apple's scanner (automatic edges, flattened pages, several pages), saves the pages to the Lens album and offers a PDF in the share sheet.",
+      "size": 31902603,
+      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.17.0/Lens.ipa",
       "versions": [
         {
-          "version": "1.16.0",
+          "version": "1.17.0",
           "date": "2026-12-25",
-          "size": 31861048,
-          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.16.0/Lens.ipa",
-          "localizedDescription": "- Settings: switches, sliders and the Done button now use the app's yellow. Options such as 5x or 10x open a popup list where the selected option and its tick are yellow.\n- Settings: the explanation text under each section is gone. Tap Version in About to see the full changelog, with the build number of the installed version. Credits for the AI model's authors and for Debayan are at the very bottom.\n- Video: the flash icon matches the Photo mode icon, and there is a little more space between Settings and flash.\n- Video: with the flash switched on, the torch now lights only while a video is being recorded.\n- Mode selector: a round :: button at the left opens a popup of extra modes. Long exposure moved there, and more modes will be added there soon. While an extra mode is active, the button turns yellow and its name shows at the top of the viewfinder.\n- GitHub releases now include the changelog for that version as the release notes.",
+          "size": 31902603,
+          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.17.0/Lens.ipa",
+          "localizedDescription": "- Mode selector: the more-modes button now sits at the very left, a white circle with black dots.\n- Top bar: a little more space between the settings, timer and flash icons, and the same space in every mode.\n- Gallery: double tap a photo to zoom in and out, and drag to move around a zoomed photo.\n- Gallery: a new Select button lets you pick several photos and delete them together. iOS always asks once to confirm a delete and apps cannot skip that, so deleting many at once means one confirmation instead of one per photo.\n- Settings: options open in a small popup next to the row again (not from the bottom), with the selected option and its tick in yellow.\n- Settings: new glossy pill switches with a yellow gradient and a soft glow.\n- New mode: Document scan, in the more-modes popup. It opens Apple's scanner (automatic edges, flattened pages, several pages), saves the pages to the Lens album and offers a PDF in the share sheet.",
           "minOSVersion": "16.0"
         }
       ]
