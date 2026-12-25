@@ -10,6 +10,37 @@ import CoreML
 
 enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO" }
 
+extension CamMode {
+    // Modes tucked into the "::" popup next to the mode selector. More will be added here.
+    var isExtra: Bool { self == .longExp }
+    static var mainModes: [CamMode] { allCases.filter { !$0.isExtra } }
+    static var extraModes: [CamMode] { allCases.filter { $0.isExtra } }
+
+    var title: String {
+        switch self {
+        case .photo: return "Photo"
+        case .portrait: return "Portrait"
+        case .night: return "Low light"
+        case .longExp: return "Long exposure"
+        case .video: return "Video"
+        }
+    }
+
+    var blurb: String {
+        switch self {
+        case .longExp: return "Silky water, clouds and light trails from many aligned frames"
+        default: return ""
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .longExp: return "water.waves"
+        default: return "camera"
+        }
+    }
+}
+
 struct WhatsNew { let version: String; let changes: [String] }
 
 final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
@@ -645,6 +676,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         queue.async { self.movieOut.startRecording(to: url, recordingDelegate: self) }
         Haptic.impact(.medium)
         recording = true
+        applyTorch()
         recordMaxZoom = displayZoom
         recordSeconds = 0
         recTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.recordSeconds += 1 }
@@ -1182,7 +1214,7 @@ extension CameraModel: AVCaptureMetadataOutputObjectsDelegate {
 extension CameraModel: AVCaptureFileOutputRecordingDelegate {
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
                     from connections: [AVCaptureConnection], error: Error?) {
-        DispatchQueue.main.async { self.recTimer?.invalidate(); self.recTimer = nil; self.recording = false }
+        DispatchQueue.main.async { self.recTimer?.invalidate(); self.recTimer = nil; self.recording = false; self.applyTorch() }
         let gen = AVAssetImageGenerator(asset: AVAsset(url: outputFileURL))
         gen.appliesPreferredTrackTransform = true
         if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) { setThumb(CIImage(cgImage: cg)) }
@@ -1860,7 +1892,7 @@ extension CameraModel {
 
     // Video torch (flashlight)
     func applyTorch() {
-        let on = torchOn
+        let on = torchOn && recording          // the torch only lights while the video is being shot
         queue.async {
             guard let d = self.device, d.hasTorch else { return }
             try? d.lockForConfiguration()

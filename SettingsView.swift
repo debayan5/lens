@@ -1,12 +1,105 @@
 import SwiftUI
 
+// A row that opens a small popup list; the selected option and its tick are drawn in the app's yellow
+struct OptionRow<T: Hashable>: View {
+    let title: String
+    let options: [(label: String, value: T)]
+    @Binding var selection: T
+    @State private var open = false
+
+    private var current: String { options.first { $0.value == selection }?.label ?? "" }
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack {
+                Text(title).foregroundColor(.primary)
+                Spacer()
+                Text(current).foregroundColor(Theme.accent)
+                Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundColor(.secondary)
+            }
+        }
+        .sheet(isPresented: $open) {
+            OptionSheet(title: title, options: options, selection: $selection)
+                .presentationDetents([.height(CGFloat(min(options.count, 6)) * 52 + 90)])
+        }
+    }
+}
+
+struct OptionSheet<T: Hashable>: View {
+    let title: String
+    let options: [(label: String, value: T)]
+    @Binding var selection: T
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(title).font(.headline).padding(.top, 22).padding(.bottom, 12)
+            ForEach(Array(options.enumerated()), id: \.offset) { _, o in
+                let on = o.value == selection
+                Button {
+                    selection = o.value
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(o.label)
+                            .fontWeight(on ? .semibold : .regular)
+                            .foregroundColor(on ? Theme.accent : .primary)
+                        Spacer()
+                        if on { Image(systemName: "checkmark").fontWeight(.semibold).foregroundColor(Theme.accent) }
+                    }
+                    .padding(.horizontal, 24)
+                    .frame(height: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Divider().padding(.leading, 24)
+            }
+            Spacer(minLength: 0)
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+struct ChangelogView: View {
+    private let entries = ChangelogStore.load()
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    private let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    Text("Installed")
+                    Spacer()
+                    Text("\(version) (build \(build))").foregroundColor(Theme.accent)
+                }
+            }
+            ForEach(entries) { e in
+                Section {
+                    ForEach(Array(e.changes.enumerated()), id: \.offset) { _, c in
+                        Text(c).font(.subheadline)
+                    }
+                } header: {
+                    HStack {
+                        Text("v\(e.version)" + (e.version == version ? " (build \(build))" : ""))
+                            .foregroundColor(e.version == version ? Theme.accent : .secondary)
+                        if let d = e.date { Spacer(); Text(d) }
+                    }
+                    .textCase(nil)
+                }
+            }
+        }
+        .navigationTitle("Changelog")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var m: CameraModel
     @Environment(\.dismiss) private var dismiss
 
-    private var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-    }
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
+    private var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "" }
 
     var body: some View {
         NavigationStack {
@@ -15,97 +108,76 @@ struct SettingsView: View {
                     Toggle("Mirror front camera photos", isOn: $m.mirrorSelfie)
                     Toggle("Face and eye focus", isOn: $m.faceFocusOn)
                     Toggle("Low Light hint", isOn: $m.lowLightHintOn)
-                    Picker("Super zoom starts at", selection: $m.superZoomStart) {
-                        Text("3×").tag(3.0)
-                        Text("5×").tag(5.0)
-                        Text("8×").tag(8.0)
-                    }
+                    OptionRow(title: "Super zoom starts at",
+                              options: [("3×", 3.0), ("5×", 5.0), ("8×", 8.0)], selection: $m.superZoomStart)
                 }
-                Section {
+                Section("Portrait blur") {
                     HStack {
                         Text("Low").font(.footnote)
                         Slider(value: $m.blurLevel, in: 0...1)
                         Text("High").font(.footnote)
                     }
-                } header: {
-                    Text("Portrait blur")
                 }
                 Section("Photo data") {
                     Toggle("Save location in photos", isOn: $m.saveLocation)
                 }
-                Section {
-                    Picker("Frames", selection: $m.burstFrames) {
-                        Text("5").tag(5)
-                        Text("10").tag(10)
-                        Text("20").tag(20)
-                        Text("30").tag(30)
-                    }
-                } header: {
-                    Text("Burst with best shot")
-                } footer: {
-                    Text("Hold the shutter in Photo mode. Lens takes this many quick frames and keeps only the sharpest.")
+                Section("Burst with best shot") {
+                    OptionRow(title: "Frames",
+                              options: [("5", 5), ("10", 10), ("20", 20), ("30", 30)], selection: $m.burstFrames)
                 }
-                Section {
-                    Picker("Frames", selection: $m.longFrames) {
-                        Text("12").tag(12)
-                        Text("24").tag(24)
-                        Text("48").tag(48)
-                    }
-                } header: {
-                    Text("Long exposure")
-                } footer: {
-                    Text("LONG mode averages this many aligned frames for silky water and clouds. More frames means a longer effect and a longer wait. Tap the shutter again to stop early.")
+                Section("Long exposure") {
+                    OptionRow(title: "Frames",
+                              options: [("12", 12), ("24", 24), ("48", 48)], selection: $m.longFrames)
                 }
-                Section {
-                    Picker("Frames", selection: $m.tripodFrames) {
-                        Text("16").tag(16)
-                        Text("32").tag(32)
-                        Text("64").tag(64)
-                        Text("128").tag(128)
-                    }
+                Section("Tripod Low Light") {
+                    OptionRow(title: "Frames",
+                              options: [("16", 16), ("32", 32), ("64", 64), ("128", 128)], selection: $m.tripodFrames)
                     Toggle("Star trails", isOn: $m.starTrails)
-                } header: {
-                    Text("Tripod Low Light")
-                } footer: {
-                    Text("Used when the phone is completely still. More frames give a cleaner, brighter night photo but take longer, about 2 seconds per frame. Tap the shutter again to stop early. Star trails keeps the brightest value of every pixel, so stars draw streaks.")
                 }
-                Section {
-                    Picker("Frame rate", selection: $m.videoFPS) {
-                        Text("30 fps").tag(30)
-                        Text("60 fps").tag(60)
-                    }
-                    Picker("Stabilization", selection: $m.videoStab) {
-                        Text("Off").tag(0)
-                        Text("Standard").tag(1)
-                        Text("Cinematic").tag(2)
-                    }
+                Section("Video") {
+                    OptionRow(title: "Frame rate",
+                              options: [("30 fps", 30), ("60 fps", 60)], selection: $m.videoFPS)
+                    OptionRow(title: "Stabilization",
+                              options: [("Off", 0), ("Standard", 1), ("Cinematic", 2)], selection: $m.videoStab)
                     Toggle("Video enhancer", isOn: $m.videoEnhance)
                     if m.videoEnhance {
-                        Picker("Enhancer starts at", selection: $m.enhanceStart) {
-                            Text("2×").tag(2.0)
-                            Text("5×").tag(5.0)
-                            Text("8×").tag(8.0)
-                            Text("15×").tag(15.0)
-                        }
+                        OptionRow(title: "Enhancer starts at",
+                                  options: [("2×", 2.0), ("5×", 5.0), ("8×", 8.0), ("15×", 15.0)], selection: $m.enhanceStart)
                     }
-                } header: {
-                    Text("Video")
-                } footer: {
-                    Text("Stronger stabilization crops the picture more. The viewfinder shows the same crop. The enhancer cleans noise and sharpens a video after you stop recording, only when you zoomed to the chosen level or more. It is not the AI model, which is too slow for video.")
                 }
                 Section("Feedback") {
                     Toggle("Shutter sounds", isOn: $m.soundsOn)
                     Toggle("Haptics", isOn: $m.hapticsOn)
                 }
                 Section("About") {
-                    LabeledContent("Version", value: version)
+                    NavigationLink {
+                        ChangelogView()
+                    } label: {
+                        HStack {
+                            Text("Version")
+                            Spacer()
+                            Text("\(version) (build \(build))").foregroundColor(.secondary)
+                        }
+                    }
+                }
+                Section("Credits") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Lens, made by Debayan").font(.subheadline.weight(.semibold))
+                        Text("AI upscaling: Real-ESRGAN by Xintao Wang and team (BSD 3-Clause), Core ML conversion by ddutchie.")
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 2)
                 }
             }
+            .tint(Theme.accent)
             .navigationTitle("Settings")
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.foregroundColor(Theme.accent)
+                }
             }
         }
+        .tint(Theme.accent)
         .preferredColorScheme(.dark)
     }
 }

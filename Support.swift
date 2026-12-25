@@ -95,3 +95,30 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
         ]
     }
 }
+
+// The app's yellow, used by Settings and the new views
+enum Theme {
+    static let accent = Color(red: 1.0, green: 0.8, blue: 0.0)
+}
+
+struct ChangelogEntry: Identifiable {
+    let id: String
+    let version: String
+    let date: String?
+    let changes: [String]
+}
+
+// Reads the changelog.json that is bundled inside the app
+enum ChangelogStore {
+    static func load() -> [ChangelogEntry] {
+        guard let url = Bundle.main.url(forResource: "changelog", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let versions = obj["versions"] as? [[String: Any]] else { return [] }
+        return versions.compactMap { v in
+            guard let ver = v["version"] as? String else { return nil }
+            return ChangelogEntry(id: ver, version: ver, date: v["date"] as? String,
+                                  changes: v["changes"] as? [String] ?? [])
+        }
+    }
+}

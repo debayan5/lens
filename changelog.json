@@ -2,6 +2,18 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.16.0",
+      "date": "2026-12-23",
+      "changes": [
+        "Settings: switches, sliders and the Done button now use the app's yellow. Options such as 5x or 10x open a popup list where the selected option and its tick are yellow.",
+        "Settings: the explanation text under each section is gone. Tap Version in About to see the full changelog, with the build number of the installed version. Credits for the AI model's authors and for Debayan are at the very bottom.",
+        "Video: the flash icon matches the Photo mode icon, and there is a little more space between Settings and flash.",
+        "Video: with the flash switched on, the torch now lights only while a video is being recorded.",
+        "Mode selector: a round :: button at the left opens a popup of extra modes. Long exposure moved there, and more modes will be added there soon. While an extra mode is active, the button turns yellow and its name shows at the top of the viewfinder.",
+        "GitHub releases now include the changelog for that version as the release notes."
+      ]
+    },
+    {
       "version": "1.15.0",
       "date": "2026-12-22",
       "changes": [

@@ -45,6 +45,7 @@ struct ContentView: View {
     @State private var flipCover = 0.0
     @State private var showSettings = false
     @State private var showGallery = false
+    @State private var showExtras = false
     private let accent = Color(red: 1.0, green: 0.8, blue: 0.0)
 
     var body: some View {
@@ -67,6 +68,7 @@ struct ContentView: View {
         .statusBarHidden()
         .sheet(isPresented: Binding(get: { m.whatsNew != nil }, set: { if !$0 { m.dismissWhatsNew() } })) { whatsNewSheet }
         .sheet(isPresented: $showSettings) { SettingsView(m: m) }
+        .sheet(isPresented: $showExtras) { extrasSheet }
         .fullScreenCover(isPresented: $showGallery) { GalleryView() }
     }
 
@@ -108,6 +110,7 @@ struct ContentView: View {
             VStack {
                 if !m.toast.isEmpty { badge(m.toast).padding(.top, 10) }
                 if m.showZoom { badge(String(format: "%.1f×", m.displayZoom)).padding(.top, 10) }
+                if m.mode.isExtra { badge(m.mode.title.uppercased()).padding(.top, 6) }
                 if m.recording {
                     HStack(spacing: 6) {
                         Circle().fill(Color.red).frame(width: 8, height: 8)
@@ -205,10 +208,11 @@ struct ContentView: View {
             }
             if m.mode == .video && (m.current?.hasTorch ?? false) {
                 Button { m.torchOn.toggle() } label: {
-                    Image(systemName: m.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                    Image(systemName: m.torchOn ? "bolt.fill" : "bolt.slash.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(m.torchOn ? accent : .white)
                 }
+                .padding(.leading, 12)
             }
             if m.mode == .night { Image(systemName: "moon.fill").foregroundColor(accent) }
             Spacer()
@@ -317,9 +321,50 @@ struct ContentView: View {
         return s < 60 ? "\(s) s" : "\(Int((Double(s) / 60).rounded())) min"
     }
 
+    var extrasSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("More modes").font(.title3.bold()).padding(.top, 24)
+            ForEach(CamMode.extraModes, id: \.self) { mode in
+                Button {
+                    showExtras = false
+                    m.setMode(mode)
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: mode.icon).font(.title3).frame(width: 34).foregroundColor(accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(mode.title).font(.headline).foregroundColor(m.mode == mode ? accent : .white)
+                            Text(mode.blurb).font(.footnote).foregroundColor(.white.opacity(0.65))
+                        }
+                        Spacer()
+                        if m.mode == mode { Image(systemName: "checkmark").foregroundColor(accent) }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+            }
+            Text("More modes are coming soon.").font(.footnote).foregroundColor(.white.opacity(0.5)).padding(.top, 4)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .presentationDetents([.height(300)])
+        .preferredColorScheme(.dark)
+    }
+
     var modeSelector: some View {
         HStack(spacing: 18) {
-            ForEach(CamMode.allCases, id: \.self) { mode in
+            Button { showExtras = true } label: {
+                ZStack {
+                    Circle().stroke(m.mode.isExtra ? accent : Color.white.opacity(0.7), lineWidth: 1.5)
+                        .background(Circle().fill(m.mode.isExtra ? accent : Color.clear))
+                    VStack(spacing: 3) {
+                        HStack(spacing: 3) { modeDot; modeDot }
+                        HStack(spacing: 3) { modeDot; modeDot }
+                    }
+                }
+                .frame(width: 30, height: 30)
+            }
+            ForEach(CamMode.mainModes, id: \.self) { mode in
                 Button { withAnimation(.easeInOut(duration: 0.2)) { m.setMode(mode) } } label: {
                     Text(mode.rawValue)
                         .font(.system(size: 13, weight: .semibold)).kerning(0.8)
@@ -327,6 +372,10 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    var modeDot: some View {
+        Circle().fill(m.mode.isExtra ? Color.black : Color.white.opacity(0.85)).frame(width: 4, height: 4)
     }
 
     var bottomBar: some View {
