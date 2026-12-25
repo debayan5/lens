@@ -2,15 +2,8 @@
 
 <p align="center"><i>A camera app made the way a camera should be: your hands on every setting,<br>and a few tricks the stock app never learned.</i></p>
 
-```
-        .-""""""-.
-      .'  .----.  '.
-     /   /  ()  \   \         Native iPhone camera
-    |   |   __   |   |        Swift + SwiftUI + AVFoundation
-     \   \  \/  /   /         Built on GitHub Actions, sideloaded with Feather / ESign
-      '.  '----'  .'
-        '-......-'
-```
+<img width="929" height="931" alt="image" src="https://github.com/user-attachments/assets/35911fa7-96aa-406f-bf7d-5e9183ec96eb" />
+
 
 ## What it does
 
