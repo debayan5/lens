@@ -2,7 +2,7 @@
 
 <p align="center"><i>A camera app made the way a camera should be: your hands on every setting,<br>and a few tricks the stock app never learned.</i></p>
 
-<img width="929" height="931" alt="image" src="https://github.com/user-attachments/assets/35911fa7-96aa-406f-bf7d-5e9183ec96eb" />
+<img width="929" height="931" alt="image" src="https://github.com/user-attachments/assets/620472b1-e07f-483d-87da-b1e3a59073a8" />
 
 
 ## What it does
