@@ -2,6 +2,18 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.18.0",
+      "date": "2026-12-25",
+      "changes": [
+        "In-app updates: when a newer build is available, a popup on the home screen shows the version and its changelog with Update now and Later. Later asks again the next day. Update now downloads the IPA with a progress bar and percentage, saves it in the temporary folder, then opens iOS's Open in menu so you can send it to ESign. If no app takes it, the normal share sheet opens. Old downloads are cleared from the temporary folder every time Lens starts.",
+        "ESign source: the repo's source.json now carries the changelog of the latest version plus the four before it, and a news list with the last five versions.",
+        "Mode selector: the more-modes button moved to the very right, after Video, and the four modes shifted a little left.",
+        "Low Light handheld: frames shot while the phone shakes are now dropped, sharper frames count more, exposure is shortened to freeze motion (with a brightness boost to compensate), Lens waits until you are steady before shooting, and it takes 12 frames instead of 8.",
+        "Gallery: swiping between photos is smooth again, with a springy slide. Pull a photo down to close it, like Settings does. When a photo is zoomed in, pulling down at its very top closes it too. Double tap zoom still works.",
+        "Star trails moved into the more-modes popup as its own mode (TRAILS), and the on/off switch in Settings is gone. It needs a tripod and keeps the brightest pixels of the long stack."
+      ]
+    },
+    {
       "version": "1.17.0",
       "date": "2026-12-24",
       "changes": [

@@ -8,11 +8,11 @@ import CoreMotion
 import VideoToolbox
 import CoreML
 
-enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO", scan = "SCAN" }
+enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO", scan = "SCAN", starTrails = "TRAILS" }
 
 extension CamMode {
     // Modes tucked into the "::" popup next to the mode selector. More will be added here.
-    var isExtra: Bool { self == .longExp || self == .scan }
+    var isExtra: Bool { self == .longExp || self == .scan || self == .starTrails }
     static var mainModes: [CamMode] { allCases.filter { !$0.isExtra } }
     static var extraModes: [CamMode] { allCases.filter { $0.isExtra } }
 
@@ -23,6 +23,7 @@ extension CamMode {
         case .night: return "Low light"
         case .longExp: return "Long exposure"
         case .scan: return "Document scan"
+        case .starTrails: return "Star trails"
         case .video: return "Video"
         }
     }
@@ -31,6 +32,7 @@ extension CamMode {
         switch self {
         case .longExp: return "Silky water, clouds and light trails from many aligned frames"
         case .scan: return "Scan pages: automatic edges, flattened, saved as images and a PDF"
+        case .starTrails: return "Stars draw streaks. Needs a tripod. Keeps the brightest pixels of many long frames"
         default: return ""
         }
     }
@@ -39,6 +41,7 @@ extension CamMode {
         switch self {
         case .longExp: return "water.waves"
         case .scan: return "doc.text.viewfinder"
+        case .starTrails: return "sparkles"
         default: return "camera"
         }
     }
@@ -145,7 +148,6 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var tripodGain = 1.0
     @Published var tripodRunning = false
     @Published var blurLevel: Double = 0.5 { didSet { UserDefaults.standard.set(blurLevel, forKey: "blurLevel") } }
-    @Published var starTrails = false { didSet { UserDefaults.standard.set(starTrails, forKey: "starTrails") } }
     @Published var videoStab: Int = 1 { didSet { UserDefaults.standard.set(videoStab, forKey: "videoStab"); if mode == .video { reselect() } } }
     @Published var saveLocation = false { didSet { UserDefaults.standard.set(saveLocation, forKey: "saveLocation"); if saveLocation { LocationProvider.shared.request() } } }
     private var nightTrails = false
@@ -158,6 +160,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var enhancing = false
     @Published var torchOn = false { didSet { applyTorch() } }
     private var nightLong = false
+    private var nightCustomExp = false
     private var burstOn = false
     private var burstCount = 0
     private var burstBest: CIImage?
@@ -185,7 +188,6 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         videoFPS = d.object(forKey: "videoFPS") as? Int ?? 60
         tripodFrames = d.object(forKey: "tripodFrames") as? Int ?? 64
         blurLevel = d.object(forKey: "blurLevel") as? Double ?? 0.5
-        starTrails = d.object(forKey: "starTrails") as? Bool ?? false
         videoStab = d.object(forKey: "videoStab") as? Int ?? 1
         saveLocation = d.object(forKey: "saveLocation") as? Bool ?? false
         longFrames = d.object(forKey: "longFrames") as? Int ?? 24
@@ -616,7 +618,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             let gp = self.gyroPeak, ap = self.accPeak
             self.gyroPeak = 0; self.accPeak = 0
             if self.mode == .night && !self.motionOn { self.updateMotionNeed() }
-            let still = self.mode == .night && self.motionOn && gp < 0.03 && ap < 0.05
+            let still = (self.mode == .night || self.mode == .starTrails) && self.motionOn && gp < 0.03 && ap < 0.05
             if self.mode == .night {
                 let info = self.motionOn ? String(format: "gyro %.3f, accel %.3f", gp, ap) : "motion sensors not running"
                 if info != self.motionInfo { self.motionInfo = info }
@@ -710,7 +712,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var needsHDR: Bool { hdrOn && mode == .photo && !rawMode && !appleProc && !needsSuperZoom }
 
     private func captureNow() {
-        if steady || needsSuperZoom { waitSteady { self.performCapture() } } else { performCapture() }
+        if steady || needsSuperZoom || mode == .night { waitSteady { self.performCapture() } } else { performCapture() }
     }
 
     private func performCapture() {
@@ -721,6 +723,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         Haptic.impact(.medium)
         if mode == .night { startNight(); return }
         if mode == .longExp { startLong(); return }
+        if mode == .starTrails { startStarTrails(); return }
         let raw = rawMode && mode == .photo, fl = flash, m = mode
         let screen = isFront && needsFlash()
         let apple = captureApple
@@ -799,7 +802,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             if self.hdrBurstOn { self.hdrStep(photo, pb); return }
             if self.burstOn { self.burstStep(photo, pb); return }
             switch self.captureMode {
-            case .night, .longExp: self.nightStep(photo, pb)
+            case .night, .longExp, .starTrails: self.nightStep(photo, pb)
             case .portrait, .video, .scan: break
             case .photo: self.savePNG(self.mirror(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo))))
             }
@@ -859,7 +862,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     // Keep the gyroscope running only while something needs it
     func updateMotionNeed() {
         monitorGyro = displayZoom >= 5 && mode == .photo && !isFront
-        let need = monitorGyro || waiting || zoomBurstOn || mode == .night
+        let need = monitorGyro || waiting || zoomBurstOn || mode == .night || mode == .starTrails
         if need { startMotion() }
         else if motionOn { motion.stopDeviceMotionUpdates(); motionOn = false }
         if !monitorGyro && shaky { shaky = false }
@@ -946,15 +949,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         busy = true; progress = 0
         nightTripod = tripodReady                    // phone is completely still: longer frames, more of them
         nightLong = false
-        nightTrails = starTrails && nightTripod
-        nightFrames = nightTripod ? tripodFrames : 8      // astro style: many frames stacked
+        nightTrails = false
+        nightFrames = nightTripod ? tripodFrames : 12      // tripod: astro style stack. Handheld: extra frames, shaky ones are dropped
         nightStop = false
         tripodRunning = nightTripod
         if nightTripod { UIApplication.shared.isIdleTimerDisabled = true }     // keep the screen on during a long stack
         Sounds.shared.nightStart()
         proc.async {
             self.nightAcc = nil; self.nightRef = nil; self.nightCount = 0
-            if self.nightTripod { self.tripodExposure { self.nightGrab() } } else { self.nightGrab() }
+            self.zoomBest = 0; self.zoomWSum = 0
+            if self.nightTripod { self.tripodExposure { self.nightGrab() } } else { self.handheldExposure { self.nightGrab() } }
         }
     }
 
@@ -977,32 +981,42 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     private func nightStep(_ photo: AVCapturePhoto, _ pb: CVPixelBuffer) {
         var f = CIImage(cvPixelBuffer: pb)
+        let hand = !(nightTripod || nightLong)           // handheld Low Light: judge every frame for shake
+        let sharp: Float = hand ? max(sharpness(f), 0.01) : 1
+        let w = hand ? Double(sharp * sharp) : 1.0       // sharper frames count more
         if let ref = nightRef, let acc = nightAcc {
-            if nightTripod || nightLong {
-                if !nightTrails { f = alignHDR(f, to: ref) }     // quick quarter-size alignment; star trails need none
-            } else {
-                let req = VNTranslationalImageRegistrationRequest(targetedCIImage: f, options: [:])
-                if (try? VNSequenceRequestHandler().perform([req], on: ref)) != nil,
-                   let t = (req.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform {
-                    f = f.transformed(by: t)
+            let shaky = hand && (sharp < zoomBest * 0.6 || gyroNow > 0.15)     // blurred or moving: leave this frame out
+            if !shaky {
+                if nightTripod || nightLong {
+                    if !nightTrails { f = alignHDR(f, to: ref) }     // quick quarter-size alignment; star trails need none
+                } else {
+                    let req = VNTranslationalImageRegistrationRequest(targetedCIImage: f, options: [:])
+                    if (try? VNSequenceRequestHandler().perform([req], on: ref)) != nil,
+                       let t = (req.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform {
+                        f = f.transformed(by: t)
+                    }
+                }
+                var merged: CIImage?
+                if nightTrails {                      // keep the brightest value of every pixel: stars draw streaks
+                    let l = CIFilter.lightenBlendMode()
+                    l.inputImage = f
+                    l.backgroundImage = acc
+                    merged = l.outputImage
+                } else {
+                    let mix = CIFilter.dissolveTransition()
+                    mix.inputImage = acc
+                    mix.targetImage = f
+                    mix.time = hand ? Float(w / (zoomWSum + w)) : Float(1.0 / Double(nightCount + 1))
+                    merged = mix.outputImage
+                }
+                if let out = merged, let flat = flatten(out, ref.extent, high: nightTripod || nightLong) {
+                    nightAcc = flat
+                    if hand { zoomWSum += w; zoomBest = max(zoomBest, sharp) }
                 }
             }
-            var merged: CIImage?
-            if nightTrails {                      // keep the brightest value of every pixel: stars draw streaks
-                let l = CIFilter.lightenBlendMode()
-                l.inputImage = f
-                l.backgroundImage = acc
-                merged = l.outputImage
-            } else {
-                let mix = CIFilter.dissolveTransition()
-                mix.inputImage = acc
-                mix.targetImage = f
-                mix.time = Float(1.0 / Double(nightCount + 1))
-                merged = mix.outputImage
-            }
-            if let out = merged, let flat = flatten(out, ref.extent, high: nightTripod || nightLong) { nightAcc = flat }
         } else if let flat = flatten(f, f.extent, high: nightTripod || nightLong) {
             nightRef = flat; nightAcc = flat; nightO = orient(photo)
+            if hand { zoomBest = sharp; zoomWSum = w }
         }
         nightCount += 1
         let p = Double(nightCount) / Double(nightFrames)
@@ -1016,11 +1030,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let wasLong = nightLong
         nightLong = false; nightTrails = false
         if wasLong { DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false } }
-        if nightTripod {
-            nightTripod = false
+        if nightTripod || nightCustomExp {
             restoreAutoExposure()
             DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
         }
+        nightTripod = false
+        let boosted = wasTripod || nightCustomExp          // brightness lost to the ISO limit is added back
+        nightCustomExp = false
         defer { DispatchQueue.main.async { self.busy = false; self.progress = 0; self.tripodRunning = false } }
         guard let acc = nightAcc, let ref = nightRef else { return }
         let r = ref.extent.insetBy(dx: ref.extent.width * 0.015, dy: ref.extent.height * 0.015)
@@ -1030,7 +1046,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         nr.inputImage = img; nr.noiseLevel = wasLong ? 0.002 : (wasTripod ? 0.005 : 0.015); nr.sharpness = 0.5
         img = nr.outputImage ?? img
         let ex = CIFilter.exposureAdjust()
-        ex.inputImage = img; ex.ev = wasLong ? 0 : 0.6 + (wasTripod ? Float(min(max(log2(tripodGain), 0), 3)) : 0)
+        ex.inputImage = img; ex.ev = wasLong ? 0 : 0.6 + (boosted ? Float(min(max(log2(tripodGain), 0), 3)) : 0)
         img = ex.outputImage ?? img
         let hs = CIFilter.highlightShadowAdjust()
         hs.inputImage = img; hs.shadowAmount = wasLong ? 0 : 0.9; hs.highlightAmount = wasLong ? 1 : 0.9
@@ -1970,5 +1986,45 @@ extension CameraModel {
             }, done: { _ in DispatchQueue.main.async { saveNext(i + 1) } })
         }
         saveNext(0)
+    }
+}
+
+// MARK: Star trails mode, handheld Low Light exposure
+
+extension CameraModel {
+    // Star trails: a long tripod stack that keeps the brightest value of every pixel
+    fileprivate func startStarTrails() {
+        busy = true; progress = 0
+        nightTripod = true
+        nightLong = false
+        nightTrails = true
+        nightFrames = tripodFrames
+        nightStop = false
+        tripodRunning = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        Sounds.shared.nightStart()
+        proc.async {
+            self.nightAcc = nil; self.nightRef = nil; self.nightCount = 0
+            self.tripodExposure { self.nightGrab() }
+        }
+    }
+
+    // Handheld Low Light: short frames freeze the shake; extra frames and a brightness boost make up for the noise
+    fileprivate func handheldExposure(then go: @escaping () -> Void) {
+        queue.async {
+            guard let d = self.device else { go(); return }
+            let f = d.activeFormat
+            let curDur = d.exposureDuration.seconds, curISO = Double(d.iso)
+            let cap = 1.0 / 20
+            self.tripodGain = 1
+            guard curDur > cap else { self.nightCustomExp = false; go(); return }
+            let target = curDur * curISO
+            let newISO = Float(min(max(target / cap, Double(f.minISO)), Double(f.maxISO)))
+            self.tripodGain = max(1, target / (cap * Double(newISO)))
+            self.nightCustomExp = true
+            try? d.lockForConfiguration()
+            d.setExposureModeCustom(duration: CMTimeMakeWithSeconds(cap, preferredTimescale: 1_000_000), iso: newISO) { _ in go() }
+            d.unlockForConfiguration()
+        }
     }
 }

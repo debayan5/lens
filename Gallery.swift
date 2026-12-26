@@ -201,6 +201,14 @@ struct PagerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var index: Int
     @State private var showInfo = false
+    @State private var dragX: CGFloat = 0
+    @State private var dragY: CGFloat = 0
+    @State private var axis: Axis?
+    @State private var pullToClose = false
+    @State private var scale: CGFloat = 1
+    @State private var pinch: CGFloat = 1
+    @State private var pan: CGSize = .zero
+    @State private var panDrag: CGSize = .zero
 
     init(lib: LensLibrary, start: Int) {
         self.lib = lib
@@ -208,6 +216,7 @@ struct PagerView: View {
     }
 
     private var current: PHAsset? { lib.assets.indices.contains(index) ? lib.assets[index] : nil }
+    private var visible: [Int] { [index - 1, index, index + 1].filter { lib.assets.indices.contains($0) } }
 
     private var infoText: String {
         guard let a = current else { return "" }
@@ -223,76 +232,146 @@ struct PagerView: View {
             + (a.creationDate.map { f.string(from: $0) } ?? "")
     }
 
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if !lib.assets.isEmpty {
-                TabView(selection: $index) {
-                    ForEach(Array(lib.assets.enumerated()), id: \.element.localIdentifier) { i, a in
-                        AssetPage(asset: a).tag(i)
-                    }
+    private var controls: some View {
+        VStack {
+            HStack {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .ignoresSafeArea()
-            }
-            VStack {
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.left").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
                 Spacer()
-                HStack(spacing: 56) {
-                    Button { if let a = current { LensLibrary.share(a) } } label: { Image(systemName: "square.and.arrow.up") }
-                    Button { showInfo = true } label: { Image(systemName: "info.circle") }
-                    Button { if let a = current { lib.delete(a) } } label: { Image(systemName: "trash") }
-                }
-                .font(.title2)
-                .padding(.bottom, 24)
             }
-            .foregroundColor(.white)
+            .padding(.horizontal, 12)
+            .padding(.top, 50)
+            Spacer()
+            HStack(spacing: 56) {
+                Button { if let a = current { LensLibrary.share(a) } } label: { Image(systemName: "square.and.arrow.up") }
+                Button { showInfo = true } label: { Image(systemName: "info.circle") }
+                Button { if let a = current { lib.delete(a) } } label: { Image(systemName: "trash") }
+            }
+            .font(.title2)
+            .padding(.bottom, 40)
         }
+        .foregroundColor(.white)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack {
+                Color.black.opacity(1 - Double(min(max(dragY, 0) / 600, 0.7))).ignoresSafeArea()
+                ForEach(visible, id: \.self) { i in
+                    let cur = i == index
+                    AssetPage(asset: lib.assets[i])
+                        .frame(width: w, height: h)
+                        .scaleEffect(cur ? scale * pinch * (1 - min(max(dragY, 0) / 1800, 0.18)) : 1)
+                        .offset(x: CGFloat(i - index) * w + dragX + (cur ? pan.width + panDrag.width : 0),
+                                y: cur ? dragY + pan.height + panDrag.height : 0)
+                }
+                controls
+                    .opacity(1 - Double(min(max(abs(dragY), abs(dragX)) / 220, 1)))
+            }
+            .contentShape(Rectangle())
+            .gesture(dragGesture(w, h))
+            .simultaneousGesture(MagnificationGesture()
+                .onChanged { pinch = $0 }
+                .onEnded { v in
+                    scale = min(max(scale * v, 1), 6)
+                    pinch = 1
+                    if scale <= 1.01 { scale = 1; pan = .zero }
+                })
+            .onTapGesture(count: 2) {                           // double tap: zoom in or back out
+                guard current?.mediaType != .video else { return }
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    if scale > 1.01 { scale = 1; pan = .zero } else { scale = 2.5 }
+                }
+            }
+        }
+        .ignoresSafeArea()
         .onChange(of: lib.assets.count) { n in
             if n == 0 { dismiss() } else if index >= n { index = n - 1 }
         }
         .alert("Info", isPresented: $showInfo) { Button("OK", role: .cancel) {} } message: { Text(infoText) }
     }
+
+    // One drag does it all: swipe sideways for the next photo, pull down to close,
+    // and move around when zoomed (pulling down at the very top of a zoomed photo closes it too)
+    private func dragGesture(_ w: CGFloat, _ h: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 6)
+            .onChanged { v in
+                let dx = v.translation.width
+                let dy = v.translation.height
+                if axis == nil {
+                    guard abs(dx) > 6 || abs(dy) > 6 else { return }
+                    if scale > 1.01 {
+                        let atTop = pan.height >= (scale - 1) * h / 2 - 2
+                        pullToClose = atTop && dy > 0 && abs(dy) > abs(dx)
+                        axis = pullToClose ? .vertical : .horizontal
+                    } else {
+                        axis = abs(dx) > abs(dy) ? .horizontal : .vertical
+                        pullToClose = axis == .vertical && dy > 0
+                    }
+                }
+                if scale > 1.01 && !pullToClose { panDrag = v.translation; return }
+                if axis == .horizontal {
+                    var x = dx
+                    if (index == 0 && x > 0) || (index == lib.assets.count - 1 && x < 0) { x *= 0.35 }    // rubber band at the ends
+                    dragX = x
+                } else if pullToClose {
+                    dragY = max(dy, 0)
+                }
+            }
+            .onEnded { v in finishDrag(v, w, h) }
+    }
+
+    private func finishDrag(_ v: DragGesture.Value, _ w: CGFloat, _ h: CGFloat) {
+        defer { axis = nil; pullToClose = false }
+        if scale > 1.01 && !pullToClose {
+            let maxX = (scale - 1) * w / 2
+            let maxY = (scale - 1) * h / 2
+            let nx = min(max(pan.width + v.translation.width, -maxX), maxX)
+            let ny = min(max(pan.height + v.translation.height, -maxY), maxY)
+            panDrag = .zero
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { pan = CGSize(width: nx, height: ny) }
+            return
+        }
+        if pullToClose {
+            if dragY > 110 || v.predictedEndTranslation.height > 320 {
+                withAnimation(.easeOut(duration: 0.22)) { dragY = h }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { dismiss() }
+            } else {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
+            }
+            return
+        }
+        let predicted = v.predictedEndTranslation.width
+        let next = (dragX < -w * 0.28 || predicted < -w * 0.45) && index < lib.assets.count - 1
+        let prev = (dragX > w * 0.28 || predicted > w * 0.45) && index > 0
+        if next || prev {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) { dragX = (next ? -1 : 1) * w }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) {
+                    index += next ? 1 : -1
+                    dragX = 0
+                    scale = 1; pinch = 1; pan = .zero
+                }
+            }
+        } else {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragX = 0 }
+        }
+    }
 }
 
 struct AssetPage: View {
     let asset: PHAsset
-    @State private var scale: CGFloat = 1
-    @State private var pinch: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var drag: CGSize = .zero
 
     var body: some View {
         if asset.mediaType == .video {
             VideoPage(asset: asset)
         } else {
             AssetImage(asset: asset, size: CGSize(width: 1600, height: 1600), fill: false)
-                .scaleEffect(scale * pinch)
-                .offset(x: offset.width + drag.width, y: offset.height + drag.height)
-                .gesture(MagnificationGesture()
-                    .onChanged { pinch = $0 }
-                    .onEnded { v in
-                        scale = min(max(scale * v, 1), 6)
-                        pinch = 1
-                        if scale == 1 { offset = .zero }
-                    })
-                .simultaneousGesture(DragGesture()
-                    .onChanged { if scale > 1 { drag = $0.translation } }
-                    .onEnded {
-                        if scale > 1 { offset.width += $0.translation.width; offset.height += $0.translation.height }
-                        drag = .zero
-                    })
-                .onTapGesture(count: 2) {                      // double tap: zoom in or back out
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                        if scale > 1 { scale = 1; offset = .zero } else { scale = 2.5 }
-                    }
-                }
         }
     }
 }

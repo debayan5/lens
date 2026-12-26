@@ -180,7 +180,6 @@ struct SettingsView: View {
                 Section("Tripod Low Light") {
                     OptionRow(title: "Frames",
                               options: [("16", 16), ("32", 32), ("64", 64), ("128", 128)], selection: $m.tripodFrames)
-                    Toggle("Star trails", isOn: $m.starTrails)
                 }
                 Section("Video") {
                     OptionRow(title: "Frame rate",
