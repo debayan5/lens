@@ -18,22 +18,68 @@
       "tintColor": "FFCC00",
       "beta": false,
       "screenshotURLs": [],
-      "version": "1.17.0",
-      "versionDate": "2026-12-25",
-      "versionDescription": "- Mode selector: the more-modes button now sits at the very left, a white circle with black dots.\n- Top bar: a little more space between the settings, timer and flash icons, and the same space in every mode.\n- Gallery: double tap a photo to zoom in and out, and drag to move around a zoomed photo.\n- Gallery: a new Select button lets you pick several photos and delete them together. iOS always asks once to confirm a delete and apps cannot skip that, so deleting many at once means one confirmation instead of one per photo.\n- Settings: options open in a small popup next to the row again (not from the bottom), with the selected option and its tick in yellow.\n- Settings: new glossy pill switches with a yellow gradient and a soft glow.\n- New mode: Document scan, in the more-modes popup. It opens Apple's scanner (automatic edges, flattened pages, several pages), saves the pages to the Lens album and offers a PDF in the share sheet.",
-      "size": 31902603,
-      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.17.0/Lens.ipa",
+      "version": "1.18.0",
+      "versionDate": "2026-12-26",
+      "versionDescription": "- In-app updates: when a newer build is available, a popup on the home screen shows the version and its changelog with Update now and Later. Later asks again the next day. Update now downloads the IPA with a progress bar and percentage, saves it in the temporary folder, then opens iOS's Open in menu so you can send it to ESign. If no app takes it, the normal share sheet opens. Old downloads are cleared from the temporary folder every time Lens starts.\n- ESign source: the repo's source.json now carries the changelog of the latest version plus the four before it, and a news list with the last five versions.\n- Mode selector: the more-modes button moved to the very right, after Video, and the four modes shifted a little left.\n- Low Light handheld: frames shot while the phone shakes are now dropped, sharper frames count more, exposure is shortened to freeze motion (with a brightness boost to compensate), Lens waits until you are steady before shooting, and it takes 12 frames instead of 8.\n- Gallery: swiping between photos is smooth again, with a springy slide. Pull a photo down to close it, like Settings does. When a photo is zoomed in, pulling down at its very top closes it too. Double tap zoom still works.\n- Star trails moved into the more-modes popup as its own mode (TRAILS), and the on/off switch in Settings is gone. It needs a tripod and keeps the brightest pixels of the long stack.\n\nEarlier versions:\n\nv1.17.0\n- Mode selector: the more-modes button now sits at the very left, a white circle with black dots.\n- Top bar: a little more space between the settings, timer and flash icons, and the same space in every mode.\n- Gallery: double tap a photo to zoom in and out, and drag to move around a zoomed photo.\n- Gallery: a new Select button lets you pick several photos and delete them together. iOS always asks once to confirm a delete and apps cannot skip that, so deleting many at once means one confirmation instead of one per photo.\n- Settings: options open in a small popup next to the row again (not from the bottom), with the selected option and its tick in yellow.\n- Settings: new glossy pill switches with a yellow gradient and a soft glow.\n- New mode: Document scan, in the more-modes popup. It opens Apple's scanner (automatic edges, flattened pages, several pages), saves the pages to the Lens album and offers a PDF in the share sheet.\n\nv1.16.0\n- Settings: switches, sliders and the Done button now use the app's yellow. Options such as 5x or 10x open a popup list where the selected option and its tick are yellow.\n- Settings: the explanation text under each section is gone. Tap Version in About to see the full changelog, with the build number of the installed version. Credits for the AI model's authors and for Debayan are at the very bottom.\n- Video: the flash icon matches the Photo mode icon, and there is a little more space between Settings and flash.\n- Video: with the flash switched on, the torch now lights only while a video is being recorded.\n- Mode selector: a round :: button at the left opens a popup of extra modes. Long exposure moved there, and more modes will be added there soon. While an extra mode is active, the button turns yellow and its name shows at the top of the viewfinder.\n- GitHub releases now include the changelog for that version as the release notes.\n\nv1.15.0\n- Fixed: the shutter button was missing and the build failed. A text replacement while making 1.14 left a stray marker in ContentView.swift and deleted the button. The button is back.\n- New safety net: a sanity check now runs at the start of every build and before every zip. It fails in seconds if the code has leftover replacement markers, unbalanced braces, a deleted shutter or controls, files missing from project.yml, or a version that does not match the changelog.\n- Top bar: the settings icon and the flash icon swapped places (settings, timer, flash). Everything else in the bar is unchanged.\n- Video: the viewfinder now fills the space between the top bar and the controls (it no longer slides into the bottom controls).\n- Video: new flashlight (torch) button in the top bar, on the back camera.\n- Video enhancer: an ENHANCE button in video mode, and a Settings switch with an 'Enhancer starts at' zoom choice (2x, 5x, 8x, 15x) that appears when it is on. It denoises and sharpens the recording after you stop, when you zoomed that far. It is not the AI model, which is too slow for video.\n- Burst with best shot is back: hold the shutter in Photo mode. Set the number of frames (5, 10, 20, 30) in Settings.\n- Long exposure is back as the LONG mode: 12, 24 or 48 aligned frames averaged (Settings). Tap the shutter again to stop early.\n- The Real-ESRGAN model is now stored in the repo (ml-model folder) the first time it is downloaded, so later builds use that copy instead of fetching it each time. Its BSD 3-Clause licence and attribution stay with it.\n\nv1.14.1\n- Removed: QR and barcode scanning, document scan, burst with best shot, long exposure, the rearranged top bar and the scrolling mode selector. The top bar and the four modes (Photo, Portrait, Low Light, Video) are back to how they were in 1.13.\n- Star trails is now an on/off switch in Settings under Tripod Low Light, instead of a button in the top bar.\n- Kept from 1.14: Portrait blur added when the photo is taken (strength in Settings), no Hand-held message in Low Light, photo metadata and optional location, and the video viewfinder and stabilization fix.",
+      "size": 31946505,
+      "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.18.0/Lens.ipa",
       "versions": [
         {
-          "version": "1.17.0",
-          "date": "2026-12-25",
-          "size": 31902603,
-          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.17.0/Lens.ipa",
-          "localizedDescription": "- Mode selector: the more-modes button now sits at the very left, a white circle with black dots.\n- Top bar: a little more space between the settings, timer and flash icons, and the same space in every mode.\n- Gallery: double tap a photo to zoom in and out, and drag to move around a zoomed photo.\n- Gallery: a new Select button lets you pick several photos and delete them together. iOS always asks once to confirm a delete and apps cannot skip that, so deleting many at once means one confirmation instead of one per photo.\n- Settings: options open in a small popup next to the row again (not from the bottom), with the selected option and its tick in yellow.\n- Settings: new glossy pill switches with a yellow gradient and a soft glow.\n- New mode: Document scan, in the more-modes popup. It opens Apple's scanner (automatic edges, flattened pages, several pages), saves the pages to the Lens album and offers a PDF in the share sheet.",
+          "version": "1.18.0",
+          "date": "2026-12-26",
+          "size": 31946505,
+          "downloadURL": "https://github.com/debayan5/lens/releases/download/v1.18.0/Lens.ipa",
+          "localizedDescription": "- In-app updates: when a newer build is available, a popup on the home screen shows the version and its changelog with Update now and Later. Later asks again the next day. Update now downloads the IPA with a progress bar and percentage, saves it in the temporary folder, then opens iOS's Open in menu so you can send it to ESign. If no app takes it, the normal share sheet opens. Old downloads are cleared from the temporary folder every time Lens starts.\n- ESign source: the repo's source.json now carries the changelog of the latest version plus the four before it, and a news list with the last five versions.\n- Mode selector: the more-modes button moved to the very right, after Video, and the four modes shifted a little left.\n- Low Light handheld: frames shot while the phone shakes are now dropped, sharper frames count more, exposure is shortened to freeze motion (with a brightness boost to compensate), Lens waits until you are steady before shooting, and it takes 12 frames instead of 8.\n- Gallery: swiping between photos is smooth again, with a springy slide. Pull a photo down to close it, like Settings does. When a photo is zoomed in, pulling down at its very top closes it too. Double tap zoom still works.\n- Star trails moved into the more-modes popup as its own mode (TRAILS), and the on/off switch in Settings is gone. It needs a tripod and keeps the brightest pixels of the long stack.\n\nEarlier versions:\n\nv1.17.0\n- Mode selector: the more-modes button now sits at the very left, a white circle with black dots.\n- Top bar: a little more space between the settings, timer and flash icons, and the same space in every mode.\n- Gallery: double tap a photo to zoom in and out, and drag to move around a zoomed photo.\n- Gallery: a new Select button lets you pick several photos and delete them together. iOS always asks once to confirm a delete and apps cannot skip that, so deleting many at once means one confirmation instead of one per photo.\n- Settings: options open in a small popup next to the row again (not from the bottom), with the selected option and its tick in yellow.\n- Settings: new glossy pill switches with a yellow gradient and a soft glow.\n- New mode: Document scan, in the more-modes popup. It opens Apple's scanner (automatic edges, flattened pages, several pages), saves the pages to the Lens album and offers a PDF in the share sheet.\n\nv1.16.0\n- Settings: switches, sliders and the Done button now use the app's yellow. Options such as 5x or 10x open a popup list where the selected option and its tick are yellow.\n- Settings: the explanation text under each section is gone. Tap Version in About to see the full changelog, with the build number of the installed version. Credits for the AI model's authors and for Debayan are at the very bottom.\n- Video: the flash icon matches the Photo mode icon, and there is a little more space between Settings and flash.\n- Video: with the flash switched on, the torch now lights only while a video is being recorded.\n- Mode selector: a round :: button at the left opens a popup of extra modes. Long exposure moved there, and more modes will be added there soon. While an extra mode is active, the button turns yellow and its name shows at the top of the viewfinder.\n- GitHub releases now include the changelog for that version as the release notes.\n\nv1.15.0\n- Fixed: the shutter button was missing and the build failed. A text replacement while making 1.14 left a stray marker in ContentView.swift and deleted the button. The button is back.\n- New safety net: a sanity check now runs at the start of every build and before every zip. It fails in seconds if the code has leftover replacement markers, unbalanced braces, a deleted shutter or controls, files missing from project.yml, or a version that does not match the changelog.\n- Top bar: the settings icon and the flash icon swapped places (settings, timer, flash). Everything else in the bar is unchanged.\n- Video: the viewfinder now fills the space between the top bar and the controls (it no longer slides into the bottom controls).\n- Video: new flashlight (torch) button in the top bar, on the back camera.\n- Video enhancer: an ENHANCE button in video mode, and a Settings switch with an 'Enhancer starts at' zoom choice (2x, 5x, 8x, 15x) that appears when it is on. It denoises and sharpens the recording after you stop, when you zoomed that far. It is not the AI model, which is too slow for video.\n- Burst with best shot is back: hold the shutter in Photo mode. Set the number of frames (5, 10, 20, 30) in Settings.\n- Long exposure is back as the LONG mode: 12, 24 or 48 aligned frames averaged (Settings). Tap the shutter again to stop early.\n- The Real-ESRGAN model is now stored in the repo (ml-model folder) the first time it is downloaded, so later builds use that copy instead of fetching it each time. Its BSD 3-Clause licence and attribution stay with it.\n\nv1.14.1\n- Removed: QR and barcode scanning, document scan, burst with best shot, long exposure, the rearranged top bar and the scrolling mode selector. The top bar and the four modes (Photo, Portrait, Low Light, Video) are back to how they were in 1.13.\n- Star trails is now an on/off switch in Settings under Tripod Low Light, instead of a button in the top bar.\n- Kept from 1.14: Portrait blur added when the photo is taken (strength in Settings), no Hand-held message in Low Light, photo metadata and optional location, and the video viewfinder and stabilization fix.",
           "minOSVersion": "16.0"
         }
       ]
     }
   ],
-  "news": []
+  "news": [
+    {
+      "title": "Lens 1.18.0",
+      "identifier": "lens-1.18.0",
+      "caption": "In-app updates: when a newer build is available, a popup on the home screen shows the version and its changelog with Update now and Later. Later asks again the ",
+      "date": "2026-12-25",
+      "tintColor": "FFCC00",
+      "notify": false,
+      "appID": "com.debayan.lens"
+    },
+    {
+      "title": "Lens 1.17.0",
+      "identifier": "lens-1.17.0",
+      "caption": "Mode selector: the more-modes button now sits at the very left, a white circle with black dots.",
+      "date": "2026-12-24",
+      "tintColor": "FFCC00",
+      "notify": false,
+      "appID": "com.debayan.lens"
+    },
+    {
+      "title": "Lens 1.16.0",
+      "identifier": "lens-1.16.0",
+      "caption": "Settings: switches, sliders and the Done button now use the app's yellow. Options such as 5x or 10x open a popup list where the selected option and its tick are",
+      "date": "2026-12-23",
+      "tintColor": "FFCC00",
+      "notify": false,
+      "appID": "com.debayan.lens"
+    },
+    {
+      "title": "Lens 1.15.0",
+      "identifier": "lens-1.15.0",
+      "caption": "Fixed: the shutter button was missing and the build failed. A text replacement while making 1.14 left a stray marker in ContentView.swift and deleted the button",
+      "date": "2026-12-22",
+      "tintColor": "FFCC00",
+      "notify": false,
+      "appID": "com.debayan.lens"
+    },
+    {
+      "title": "Lens 1.14.1",
+      "identifier": "lens-1.14.1",
+      "caption": "Removed: QR and barcode scanning, document scan, burst with best shot, long exposure, the rearranged top bar and the scrolling mode selector. The top bar and th",
+      "date": "2026-12-07",
+      "tintColor": "FFCC00",
+      "notify": false,
+      "appID": "com.debayan.lens"
+    }
+  ]
 }
