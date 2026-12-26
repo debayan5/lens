@@ -82,10 +82,27 @@ jobs:
           python3 - <<'PY'
           import json, os, datetime
           ver, repo = os.environ["VER"], os.environ["REPO"]
+          news = []
           try:
               ch = json.load(open("changelog.json"))
-              entry = next((v for v in ch["versions"] if v["version"] == ver), ch["versions"][0])
+              vs = ch["versions"]
+              entry = next((v for v in vs if v["version"] == ver), vs[0])
               notes = "\n".join("- " + c for c in entry["changes"])
+              older = [v for v in vs if v["version"] != entry["version"]][:4]
+              if older:
+                  notes += "\n\nEarlier versions:"
+                  for v in older:
+                      notes += "\n\nv" + v["version"] + "\n" + "\n".join("- " + c for c in v["changes"])
+              for v in vs[:5]:
+                  news.append({
+                      "title": "Lens " + v["version"],
+                      "identifier": "lens-" + v["version"],
+                      "caption": (v["changes"][0][:160] if v["changes"] else ""),
+                      "date": v.get("date") or datetime.date.today().isoformat(),
+                      "tintColor": "FFCC00",
+                      "notify": False,
+                      "appID": "com.debayan.lens",
+                  })
           except Exception:
               notes = ""
           notes = notes or f"Lens {ver}"
@@ -127,7 +144,7 @@ jobs:
               "tintColor": "FFCC00",
               "sourceURL": f"{raw}/source.json",
               "apps": [app],
-              "news": [],
+              "news": news,
           }
           json.dump(src, open("source.json", "w"), indent=2)
           PY
