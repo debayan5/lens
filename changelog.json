@@ -2,6 +2,13 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.18.1",
+      "date": "2026-12-26",
+      "changes": [
+        "Test build for the in-app update popup. Nothing else changed from 1.18.0. If you see this in the popup on 1.18.0, Update now, Later, the progress bar and the hand-off to ESign can all be tested."
+      ]
+    },
+    {
       "version": "1.18.0",
       "date": "2026-12-25",
       "changes": [
