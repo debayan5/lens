@@ -17,6 +17,7 @@ final class UpdateManager: NSObject, ObservableObject, URLSessionDownloadDelegat
     @Published var downloading = false
     @Published var progress: Double = 0
     @Published var message = ""
+    @Published var downloaded: URL?                           // set once the IPA is saved
 
     private var session: URLSession?
     private var opener: UIDocumentInteractionController?     // must stay alive while the menu is shown
@@ -74,6 +75,7 @@ final class UpdateManager: NSObject, ObservableObject, URLSessionDownloadDelegat
                     self.info = UpdateInfo(version: ver, changes: notes, url: dlURL)
                     self.message = ""
                     self.progress = 0
+                    self.downloaded = nil
                     self.showing = true
                 }
             }
@@ -111,6 +113,7 @@ final class UpdateManager: NSObject, ObservableObject, URLSessionDownloadDelegat
         downloading = true
         progress = 0
         message = ""
+        downloaded = nil
         let s = URLSession(configuration: .default, delegate: self, delegateQueue: OperationQueue.main)
         session = s
         s.downloadTask(with: info.url).resume()
@@ -141,20 +144,22 @@ final class UpdateManager: NSObject, ObservableObject, URLSessionDownloadDelegat
         }
         progress = 1
         downloading = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            self.showing = false
-            self.openIPA(dest)
-        }
+        downloaded = dest                                   // the popup now offers "Open in ESign"
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error = error else { return }
         if (error as NSError).code == NSURLErrorCancelled { return }
         downloading = false
+        progress = 0
         message = "Download failed. Check your connection and try again."
     }
 
     // MARK: Hand off to ESign
+
+    func openDownloaded() {
+        if let f = downloaded { openIPA(f) }
+    }
 
     // Shows iOS's clean "Open in ..." menu. If no app accepts the file, falls back to the normal share sheet.
     func openIPA(_ file: URL) {
@@ -176,64 +181,178 @@ final class UpdateManager: NSObject, ObservableObject, URLSessionDownloadDelegat
     }
 }
 
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
 struct UpdatePopup: View {
     @ObservedObject var u: UpdateManager
+    @State private var shown = false
+
+    private enum Stage { case idle, downloading, done, failed }
+    private var stage: Stage {
+        if u.downloaded != nil { return .done }
+        if u.downloading { return .downloading }
+        return u.message.isEmpty ? .idle : .failed
+    }
+
+    private var gold: LinearGradient {
+        LinearGradient(colors: [Color(red: 1.0, green: 0.86, blue: 0.25), Color(red: 1.0, green: 0.72, blue: 0.0)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+
+    private func primary(_ title: String, _ icon: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let icon = icon { Image(systemName: icon).font(.system(size: 16, weight: .semibold)) }
+                Text(title).font(.system(size: 17, weight: .semibold))
+            }
+            .foregroundColor(.black)
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .background(Capsule().fill(gold))
+            .shadow(color: Theme.accent.opacity(0.35), radius: 12, y: 5)
+        }
+        .buttonStyle(PressScale())
+    }
+
+    private func secondary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundColor(.white.opacity(0.6))
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScale())
+    }
+
+    private var header: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(gold)
+                Image(systemName: stage == .done ? "checkmark" : "camera.aperture")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundColor(.black)
+            }
+            .frame(width: 64, height: 64)
+            .shadow(color: Theme.accent.opacity(0.4), radius: 16, y: 6)
+            Text(stage == .done ? "Ready to install" : "Update Available")
+                .font(.system(size: 22, weight: .bold))
+            if let info = u.info {
+                HStack(spacing: 6) {
+                    Text(info.version)
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Theme.accent)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(Capsule().fill(Theme.accent.opacity(0.15)))
+                    Text("you have \(UpdateManager.installed)")
+                        .font(.system(size: 13)).foregroundColor(.white.opacity(0.5))
+                }
+            }
+        }
+    }
+
+    private func notes(_ info: UpdateInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("WHAT’S NEW")
+                .font(.system(size: 11, weight: .semibold)).kerning(0.8)
+                .foregroundColor(.white.opacity(0.45))
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(info.changes.enumerated()), id: \.offset) { _, c in
+                        HStack(alignment: .top, spacing: 10) {
+                            Circle().fill(Theme.accent).frame(width: 5, height: 5).padding(.top, 7)
+                            Text(c)
+                                .font(.system(size: 14))
+                                .foregroundColor(.white.opacity(0.88))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 170)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.06)))
+    }
+
+    private var progressArea: some View {
+        VStack(spacing: 8) {
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule().fill(gold)
+                        .frame(width: max(8, g.size.width * CGFloat(u.progress)))
+                        .animation(.linear(duration: 0.2), value: u.progress)
+                }
+            }
+            .frame(height: 8)
+            HStack {
+                Text("Downloading").font(.system(size: 13)).foregroundColor(.white.opacity(0.55))
+                Spacer()
+                Text("\(Int(u.progress * 100))%")
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.white)
+            }
+        }
+    }
 
     var body: some View {
         if let info = u.info {
             ZStack {
-                Color.black.opacity(0.6).ignoresSafeArea()
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.down.circle.fill").font(.title2).foregroundColor(Theme.accent)
-                        Text("Update available").font(.title3.bold())
-                    }
-                    HStack {
-                        Text("Lens \(info.version)").font(.headline).foregroundColor(Theme.accent)
-                        Spacer()
-                        Text("You have \(UpdateManager.installed)").font(.footnote).foregroundColor(.white.opacity(0.55))
-                    }
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(Array(info.changes.enumerated()), id: \.offset) { _, c in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Text("•").foregroundColor(Theme.accent)
-                                    Text(c).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
+                Color.black.opacity(0.5).ignoresSafeArea()
+                VStack(spacing: 18) {
+                    header
+                    if stage != .done { notes(info) }
+                    switch stage {
+                    case .idle:
+                        VStack(spacing: 4) {
+                            primary("Update Now", "arrow.down.circle.fill") { u.startDownload() }
+                            secondary("Later") { u.later() }
                         }
-                    }
-                    .frame(maxHeight: 220)
-
-                    if u.downloading || u.progress > 0 {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ProgressView(value: u.progress).tint(Theme.accent)
-                            Text("\(Int(u.progress * 100))%").font(.footnote.monospacedDigit()).foregroundColor(.white.opacity(0.7))
+                    case .downloading:
+                        VStack(spacing: 6) {
+                            progressArea
+                            secondary("Cancel") { u.cancel() }
                         }
-                    }
-                    if !u.message.isEmpty {
-                        Text(u.message).font(.footnote).foregroundColor(.red)
-                    }
-                    HStack(spacing: 12) {
-                        Button { u.downloading ? u.cancel() : u.later() } label: {
-                            Text(u.downloading ? "Cancel" : "Later")
-                                .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.12)))
+                    case .done:
+                        VStack(spacing: 4) {
+                            Text("Tap below, then choose ESign from the list.")
+                                .font(.system(size: 14)).foregroundColor(.white.opacity(0.6))
+                                .multilineTextAlignment(.center).padding(.bottom, 10)
+                            primary("Open in ESign", "square.and.arrow.up") { u.openDownloaded() }
+                            secondary("Close") { u.showing = false }
                         }
-                        Button { u.startDownload() } label: {
-                            Text(u.downloading ? "Downloading…" : (u.message.isEmpty ? "Update now" : "Try again"))
-                                .font(.headline).foregroundColor(.black).frame(maxWidth: .infinity).padding(.vertical, 12)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.accent.opacity(u.downloading ? 0.5 : 1)))
+                    case .failed:
+                        VStack(spacing: 4) {
+                            Text(u.message)
+                                .font(.system(size: 13)).foregroundColor(Color(red: 1, green: 0.45, blue: 0.4))
+                                .multilineTextAlignment(.center).padding(.bottom, 6)
+                            primary("Try Again", "arrow.clockwise") { u.startDownload() }
+                            secondary("Later") { u.later() }
                         }
-                        .disabled(u.downloading)
                     }
                 }
                 .foregroundColor(.white)
-                .padding(20)
-                .background(RoundedRectangle(cornerRadius: 22).fill(Color(white: 0.12)))
-                .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.1)))
-                .padding(.horizontal, 28)
+                .padding(24)
+                .frame(maxWidth: 380)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 32, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.45), radius: 30, y: 12)
+                .padding(.horizontal, 24)
+                .scaleEffect(shown ? 1 : 0.92)
+                .opacity(shown ? 1 : 0)
+                .animation(.spring(response: 0.4, dampingFraction: 0.85), value: stage)
             }
+            .onAppear { withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) { shown = true } }
         }
     }
 }

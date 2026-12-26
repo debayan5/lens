@@ -2,6 +2,14 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.18.2",
+      "date": "2026-12-26",
+      "changes": [
+        "Update popup redesigned in the Apple style: frosted card, gold capsule button, a plain Later button with no background, a smooth progress bar with percentage, and a spring in and out.",
+        "After the download finishes, the popup now stays open and shows Ready to install with an Open in ESign button, instead of opening the list by itself."
+      ]
+    },
+    {
       "version": "1.18.1",
       "date": "2026-12-26",
       "changes": [
