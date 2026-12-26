@@ -47,7 +47,7 @@ struct ContentView: View {
     @State private var showGallery = false
     @State private var showExtras = false
     @State private var showScanner = false
-    @StateObject private var updater = UpdateManager()
+    @ObservedObject private var updater = UpdateManager.shared
     private let accent = Color(red: 1.0, green: 0.8, blue: 0.0)
 
     var body: some View {
@@ -146,7 +146,7 @@ struct ContentView: View {
                     .padding(.top, 6)
                 }
                 Spacer()
-                if m.busy && (m.mode == .night || m.mode == .longExp || m.mode == .starTrails) { badge(m.tripodRunning ? "Stacking frames… tap the shutter to stop early" : "Hold still…").padding(.bottom, 8) }
+                if m.busy && (m.mode == .night || m.mode == .longExp || m.mode == .starTrails || m.mode == .astro) { badge(m.tripodRunning ? "Stacking frames… tap the shutter to stop early" : "Hold still…").padding(.bottom, 8) }
                 if m.waiting { badge("Hold steady… tap to cancel").padding(.bottom, 8) }
                 if m.processing { badge("Processing…").padding(.bottom, 8) }
                 if m.enhancing { badge("Enhancing video…").padding(.bottom, 8) }
@@ -154,11 +154,8 @@ struct ContentView: View {
                 if m.darkScene && m.mode == .photo {
                     Button { m.setMode(.night) } label: { badge("Dark scene: try LOW LIGHT") }.padding(.bottom, 8)
                 }
-                if m.mode == .starTrails && !m.busy {
-                    badge(m.tripodReady ? "Tripod detected: \(m.tripodFrames) frames, about \(tripodETA)" : "Needs a tripod: keep the phone still").padding(.bottom, 8)
-                }
-                if m.mode == .night && !m.busy && m.tripodReady {
-                    badge("Tripod detected: \(m.tripodFrames) frames, about \(tripodETA)").padding(.bottom, 8)
+                if (m.mode == .starTrails || m.mode == .astro) && !m.busy {
+                    badge("Use a tripod: \(m.tripodFrames) frames, about \(tripodETA)").padding(.bottom, 8)
                 }
                 if m.mode == .portrait && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
                 lensChips.padding(.bottom, 10)
@@ -241,7 +238,7 @@ struct ContentView: View {
                     pill("APPLE", on: m.appleProc) { m.toggleApple() }
                     pill("HDR", on: m.hdrOn) { m.hdrOn.toggle() }
                 }
-                if m.mode != .video && m.mode != .scan && m.mode != .starTrails { pill("STEADY", on: m.steady) { m.steady.toggle() } }
+                if m.mode != .video && m.mode != .scan && m.mode != .starTrails && m.mode != .astro { pill("STEADY", on: m.steady) { m.steady.toggle() } }
                 if m.mode == .video { pill("ENHANCE", on: m.videoEnhance) { m.videoEnhance.toggle() } }
             }
         }

@@ -144,6 +144,7 @@ struct ChangelogView: View {
 
 struct SettingsView: View {
     @ObservedObject var m: CameraModel
+    @ObservedObject private var updater = UpdateManager.shared
     @Environment(\.dismiss) private var dismiss
 
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
@@ -177,7 +178,7 @@ struct SettingsView: View {
                     OptionRow(title: "Frames",
                               options: [("12", 12), ("24", 24), ("48", 48)], selection: $m.longFrames)
                 }
-                Section("Tripod Low Light") {
+                Section("Astro photography") {
                     OptionRow(title: "Frames",
                               options: [("16", 16), ("32", 32), ("64", 64), ("128", 128)], selection: $m.tripodFrames)
                 }
@@ -197,6 +198,20 @@ struct SettingsView: View {
                     Toggle("Haptics", isOn: $m.hapticsOn)
                 }
                 Section("About") {
+                    Button {
+                        updater.check(manual: true)
+                    } label: {
+                        HStack {
+                            Text("Check for updates")
+                            Spacer()
+                            if updater.checking {
+                                ProgressView()
+                            } else if !updater.status.isEmpty {
+                                Text(updater.status).font(.footnote).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(updater.checking)
                     NavigationLink {
                         ChangelogView()
                     } label: {
@@ -227,5 +242,9 @@ struct SettingsView: View {
         }
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
+        .onAppear { updater.status = "" }
+        .onChange(of: updater.showing) { showing in
+            if showing { dismiss() }            // a manual check found an update: show its popup on the home screen
+        }
     }
 }

@@ -2,6 +2,16 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.18.3",
+      "date": "2026-12-26",
+      "changes": [
+        "Settings > About now has Check for updates. It shows Checking, You’re up to date, or closes Settings and opens the update popup when a newer version is out. It works even if you pressed Later earlier.",
+        "Tripod Low Light is now Astro photography, a mode of its own in the more-modes popup (the :: button). Its frame count is in Settings under the same name and also sets Star trails.",
+        "Low Light no longer switches to a tripod stack by itself. The phone-still sensor detection for tripods is gone, and Low Light is always the handheld mode. Astro photography and Star trails now show a Use a tripod note instead.",
+        "More-modes order: Astro photography, Star trails, Long exposure, Document scan."
+      ]
+    },
+    {
       "version": "1.18.2",
       "date": "2026-12-26",
       "changes": [

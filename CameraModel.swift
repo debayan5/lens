@@ -8,13 +8,13 @@ import CoreMotion
 import VideoToolbox
 import CoreML
 
-enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO", scan = "SCAN", starTrails = "TRAILS" }
+enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO", scan = "SCAN", starTrails = "TRAILS", astro = "ASTRO" }
 
 extension CamMode {
     // Modes tucked into the "::" popup next to the mode selector. More will be added here.
-    var isExtra: Bool { self == .longExp || self == .scan || self == .starTrails }
+    var isExtra: Bool { self == .longExp || self == .scan || self == .starTrails || self == .astro }
     static var mainModes: [CamMode] { allCases.filter { !$0.isExtra } }
-    static var extraModes: [CamMode] { allCases.filter { $0.isExtra } }
+    static var extraModes: [CamMode] { [.astro, .starTrails, .longExp, .scan] }
 
     var title: String {
         switch self {
@@ -24,6 +24,7 @@ extension CamMode {
         case .longExp: return "Long exposure"
         case .scan: return "Document scan"
         case .starTrails: return "Star trails"
+        case .astro: return "Astro photography"
         case .video: return "Video"
         }
     }
@@ -33,6 +34,7 @@ extension CamMode {
         case .longExp: return "Silky water, clouds and light trails from many aligned frames"
         case .scan: return "Scan pages: automatic edges, flattened, saved as images and a PDF"
         case .starTrails: return "Stars draw streaks. Needs a tripod. Keeps the brightest pixels of many long frames"
+        case .astro: return "Night sky and very dark scenes. Needs a tripod. Stacks many long frames for clean detail"
         default: return ""
         }
     }
@@ -42,6 +44,7 @@ extension CamMode {
         case .longExp: return "water.waves"
         case .scan: return "doc.text.viewfinder"
         case .starTrails: return "sparkles"
+        case .astro: return "moon.stars"
         default: return "camera"
         }
     }
@@ -125,7 +128,6 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var faceRect: CGRect?
     @Published var eyePoint: CGPoint?
     @Published var darkScene = false
-    @Published var tripodReady = false
     @Published var recording = false
     @Published var recordSeconds = 0
     @Published var hdrOn = false { didSet { UserDefaults.standard.set(hdrOn, forKey: "hdrOn") } }
@@ -139,10 +141,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var lastFaceFocus = Date.distantPast
     private var focusToken = 0
     private var sceneTimer: Timer?
-    private var stillTicks = 0
     private var gyroPeak = 0.0
     private var accPeak = 0.0
-    @Published var motionInfo = ""
     private var nightTripod = false
     private var nightStop = false
     private var tripodGain = 1.0
@@ -605,7 +605,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
     }
 
-    // Dark-scene hint (Photo mode) and tripod detection (Low Light mode)
+    // Dark-scene hint (Photo mode)
     private func startSceneWatch() {
         guard sceneTimer == nil else { return }
         sceneTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
@@ -614,18 +614,6 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             let dark = self.darkScene ? (iso > 500 || dur > 1.0 / 30) : (iso > 800 || dur > 1.0 / 20)
             let show = dark && self.mode == .photo && self.lowLightHintOn && !self.busy && !self.recording
             if show != self.darkScene { self.darkScene = show }
-            // Tripod: the phone stayed still through the whole last interval (peaks, not a single reading)
-            let gp = self.gyroPeak, ap = self.accPeak
-            self.gyroPeak = 0; self.accPeak = 0
-            if self.mode == .night && !self.motionOn { self.updateMotionNeed() }
-            let still = (self.mode == .night || self.mode == .starTrails) && self.motionOn && gp < 0.03 && ap < 0.05
-            if self.mode == .night {
-                let info = self.motionOn ? String(format: "gyro %.3f, accel %.3f", gp, ap) : "motion sensors not running"
-                if info != self.motionInfo { self.motionInfo = info }
-            }
-            self.stillTicks = still ? self.stillTicks + 1 : 0
-            let ready = self.stillTicks >= 2
-            if ready != self.tripodReady { self.tripodReady = ready }
         }
     }
 
@@ -723,7 +711,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         Haptic.impact(.medium)
         if mode == .night { startNight(); return }
         if mode == .longExp { startLong(); return }
-        if mode == .starTrails { startStarTrails(); return }
+        if mode == .astro { startTripodStack(trails: false); return }
+        if mode == .starTrails { startTripodStack(trails: true); return }
         let raw = rawMode && mode == .photo, fl = flash, m = mode
         let screen = isFront && needsFlash()
         let apple = captureApple
@@ -802,7 +791,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             if self.hdrBurstOn { self.hdrStep(photo, pb); return }
             if self.burstOn { self.burstStep(photo, pb); return }
             switch self.captureMode {
-            case .night, .longExp, .starTrails: self.nightStep(photo, pb)
+            case .night, .longExp, .starTrails, .astro: self.nightStep(photo, pb)
             case .portrait, .video, .scan: break
             case .photo: self.savePNG(self.mirror(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo))))
             }
@@ -862,7 +851,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     // Keep the gyroscope running only while something needs it
     func updateMotionNeed() {
         monitorGyro = displayZoom >= 5 && mode == .photo && !isFront
-        let need = monitorGyro || waiting || zoomBurstOn || mode == .night || mode == .starTrails
+        let need = monitorGyro || waiting || zoomBurstOn || mode == .night
         if need { startMotion() }
         else if motionOn { motion.stopDeviceMotionUpdates(); motionOn = false }
         if !monitorGyro && shaky { shaky = false }
@@ -947,7 +936,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     private func startNight() {
         busy = true; progress = 0
-        nightTripod = tripodReady                    // phone is completely still: longer frames, more of them
+        nightTripod = false                          // Low Light is handheld; Astro photography is the tripod mode
         nightLong = false
         nightTrails = false
         nightFrames = nightTripod ? tripodFrames : 12      // tripod: astro style stack. Handheld: extra frames, shaky ones are dropped
@@ -1992,12 +1981,12 @@ extension CameraModel {
 // MARK: Star trails mode, handheld Low Light exposure
 
 extension CameraModel {
-    // Star trails: a long tripod stack that keeps the brightest value of every pixel
-    fileprivate func startStarTrails() {
+    // Astro photography: a long tripod stack, averaged. Star trails: the same stack, keeping the brightest value of every pixel
+    fileprivate func startTripodStack(trails: Bool) {
         busy = true; progress = 0
         nightTripod = true
         nightLong = false
-        nightTrails = true
+        nightTrails = trails
         nightFrames = tripodFrames
         nightStop = false
         tripodRunning = true

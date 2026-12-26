@@ -17,7 +17,11 @@ final class UpdateManager: NSObject, ObservableObject, URLSessionDownloadDelegat
     @Published var downloading = false
     @Published var progress: Double = 0
     @Published var message = ""
+    @Published var checking = false                           // a manual check from Settings is running
+    @Published var status = ""                                // result of the manual check
     @Published var downloaded: URL?                           // set once the IPA is saved
+
+    static let shared = UpdateManager()
 
     private var session: URLSession?
     private var opener: UIDocumentInteractionController?     // must stay alive while the menu is shown
@@ -51,19 +55,30 @@ final class UpdateManager: NSObject, ObservableObject, URLSessionDownloadDelegat
 
     // MARK: Check
 
-    func check() {
-        guard let url = URL(string: Self.repoRaw + "/source.json") else { return }
+    func check(manual: Bool = false) {
+        guard !downloading, let url = URL(string: Self.repoRaw + "/source.json") else { return }
+        if manual { checking = true; status = "" }
         let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         URLSession.shared.dataTask(with: req) { data, _, _ in
+            func report(_ text: String) {
+                guard manual else { return }
+                DispatchQueue.main.async { self.checking = false; self.status = text }
+            }
             guard let data = data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let app = (obj["apps"] as? [[String: Any]])?.first,
                   let ver = app["version"] as? String,
-                  let dl = app["downloadURL"] as? String, let dlURL = URL(string: dl),
-                  Self.isNewer(ver, than: Self.installed) else { return }
-            // pressed "Later" for this version? stay quiet until the snooze runs out
+                  let dl = app["downloadURL"] as? String, let dlURL = URL(string: dl) else {
+                report("Couldn’t check. Try again.")
+                return
+            }
+            guard Self.isNewer(ver, than: Self.installed) else {
+                report("You’re up to date")
+                return
+            }
+            // pressed "Later" for this version? stay quiet until the snooze runs out (a manual check always shows it)
             let d = UserDefaults.standard
-            if d.string(forKey: "updateSnoozeVersion") == ver,
+            if !manual, d.string(forKey: "updateSnoozeVersion") == ver,
                let until = d.object(forKey: "updateSnoozeUntil") as? Date, Date() < until { return }
             var fallback: [String] = []
             for line in (app["versionDescription"] as? String ?? "").components(separatedBy: "\n") {
@@ -72,6 +87,8 @@ final class UpdateManager: NSObject, ObservableObject, URLSessionDownloadDelegat
             }
             self.loadNotes(for: ver, fallback: fallback) { notes in
                 DispatchQueue.main.async {
+                    self.checking = false
+                    self.status = ""
                     self.info = UpdateInfo(version: ver, changes: notes, url: dlURL)
                     self.message = ""
                     self.progress = 0
