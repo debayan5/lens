@@ -160,6 +160,13 @@ struct SettingsView: View {
                     OptionRow(title: "Super zoom starts at",
                               options: [("3×", 3.0), ("5×", 5.0), ("8×", 8.0)], selection: $m.superZoomStart)
                 }
+                Section("Viewfinder aids") {
+                    Toggle("Grid lines", isOn: $m.gridOn)
+                    Toggle("Level", isOn: $m.levelOn)
+                    Toggle("Histogram", isOn: $m.histOn)
+                    Toggle("Focus peaking", isOn: $m.peakOn)
+                    Toggle("Zebra for blown highlights", isOn: $m.zebraOn)
+                }
                 Section("Portrait blur") {
                     HStack {
                         Text("Low").font(.footnote)

@@ -2,6 +2,27 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.19.0",
+      "date": "2026-12-28",
+      "changes": [
+        "Pro controls: tap PRO at the top right of the viewfinder in Photo or Macro. Pick ISO, Shutter, WB or Focus, then drag the slider. AUTO hands that setting back to the camera, and the other settings stay on auto.",
+        "Viewfinder aids, switched on in Settings: grid lines, a level (turns yellow when straight), a live histogram, focus peaking in yellow, and zebra stripes on blown highlights.",
+        "Macro mode: close-ups with extra sharpening. Pro iPhones use the ultra-wide camera, which focuses from about 2 cm. Other iPhones use the main camera, which focuses from about 10 cm, and you can pinch to crop in.",
+        "Night portrait: takes one depth frame, stacks a Low Light burst for clean light, then adds the portrait blur at the end. Keep the phone and your subject still.",
+        "Moon mode: starts at 10×, meters the middle of the frame with less exposure so the moon is not blown out, focuses far, stacks 14 frames and sharpens the craters. A tripod helps a lot.",
+        "More modes popup now scrolls, and it lists Night portrait, Moon, Macro, Astro photography, Star trails, Long exposure and Document scan.",
+        "Back camera only: Macro, Moon and Night portrait ignore the flip button."
+      ]
+    },
+    {
+      "version": "1.18.4",
+      "date": "2026-12-28",
+      "changes": [
+        "Update popup: after the download the button now says Open in Sideloader, and the hint says to choose your sideloader from the list.",
+        "Gallery: when the photo list is at the very top, pull down to close it and go back to the camera, like Settings."
+      ]
+    },
+    {
       "version": "1.18.3",
       "date": "2026-12-26",
       "changes": [

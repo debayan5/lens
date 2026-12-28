@@ -342,10 +342,10 @@ struct UpdatePopup: View {
                         }
                     case .done:
                         VStack(spacing: 4) {
-                            Text("Tap below, then choose ESign from the list.")
+                            Text("Tap below, then choose your sideloader from the list.")
                                 .font(.system(size: 14)).foregroundColor(.white.opacity(0.6))
                                 .multilineTextAlignment(.center).padding(.bottom, 10)
-                            primary("Open in ESign", "square.and.arrow.up") { u.openDownloaded() }
+                            primary("Open in Sideloader", "square.and.arrow.up") { u.openDownloaded() }
                             secondary("Close") { u.showing = false }
                         }
                     case .failed:

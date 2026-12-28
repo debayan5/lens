@@ -98,11 +98,17 @@ struct AssetImage: View {
 
 struct ViewIndex: Identifiable { let id: Int }
 
+private struct GridTopKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
 struct GalleryView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var lib = LensLibrary()
     @State private var viewing: ViewIndex?
     @State private var selecting = false
+    @State private var closing = false
     @State private var picked: Set<String> = []
     private let cols = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
@@ -184,6 +190,17 @@ struct GalleryView: View {
                                 }
                                 .buttonStyle(.plain)
                             }
+                        }
+                        .background(GeometryReader { p in
+                            Color.clear.preference(key: GridTopKey.self, value: p.frame(in: .named("lensGrid")).minY)
+                        })
+                    }
+                    .coordinateSpace(name: "lensGrid")
+                    .onPreferenceChange(GridTopKey.self) { y in
+                        // pulled down past the top of the list: close the gallery and return to the camera
+                        if y > 90 && !selecting && !closing && viewing == nil {
+                            closing = true
+                            dismiss()
                         }
                     }
                 }

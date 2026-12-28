@@ -104,6 +104,16 @@ struct ContentView: View {
                     .onEnded { _ in pinching = false })
 
             Rectangle().fill(.regularMaterial).opacity(flipCover).allowsHitTesting(false)
+            if m.peakOn || m.zebraOn { AidsOverlay(a: m.aids, peak: m.peakOn, zebra: m.zebraOn) }
+            if m.gridOn { GridLines().allowsHitTesting(false) }
+            if m.levelOn { LevelView(a: m.aids).allowsHitTesting(false) }
+            if m.histOn {
+                VStack { HStack { HistogramView(a: m.aids).frame(width: 104, height: 52); Spacer() }.padding(10); Spacer() }
+                    .allowsHitTesting(false)
+            }
+            if m.mode == .photo || m.mode == .macro {
+                VStack { HStack { Spacer(); pill("PRO", on: m.proOn) { m.proOn.toggle() } }.padding(10); Spacer() }
+            }
             if let r = m.faceRect, m.faceFocusOn, m.mode != .video {
                 RoundedRectangle(cornerRadius: 6).stroke(accent.opacity(0.85), lineWidth: 1.5)
                     .frame(width: r.width, height: r.height).position(x: r.midX, y: r.midY).allowsHitTesting(false)
@@ -136,7 +146,7 @@ struct ContentView: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .padding(.top, 8)
                 }
-                if m.displayZoom >= 5 && m.mode == .photo && !m.isFront {
+                if m.displayZoom >= 5 && (m.mode == .photo || m.mode == .moon) && !m.isFront {
                     HStack(spacing: 5) {
                         Circle().fill(m.shaky ? Color.orange : Color.green).frame(width: 7, height: 7)
                         Text(m.shaky ? "Shaky" : "Steady").font(.system(size: 11, weight: .semibold))
@@ -146,7 +156,7 @@ struct ContentView: View {
                     .padding(.top, 6)
                 }
                 Spacer()
-                if m.busy && (m.mode == .night || m.mode == .longExp || m.mode == .starTrails || m.mode == .astro) { badge(m.tripodRunning ? "Stacking frames… tap the shutter to stop early" : "Hold still…").padding(.bottom, 8) }
+                if m.busy && (m.mode == .night || m.mode == .longExp || m.mode == .starTrails || m.mode == .astro || m.mode == .nightPortrait) { badge(m.tripodRunning ? "Stacking frames… tap the shutter to stop early" : "Hold still…").padding(.bottom, 8) }
                 if m.waiting { badge("Hold steady… tap to cancel").padding(.bottom, 8) }
                 if m.processing { badge("Processing…").padding(.bottom, 8) }
                 if m.enhancing { badge("Enhancing video…").padding(.bottom, 8) }
@@ -157,7 +167,13 @@ struct ContentView: View {
                 if (m.mode == .starTrails || m.mode == .astro) && !m.busy {
                     badge("Use a tripod: \(m.tripodFrames) frames, about \(tripodETA)").padding(.bottom, 8)
                 }
-                if m.mode == .portrait && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
+                if m.mode == .macro && !m.busy {
+                    badge(m.macroUW ? "Move in close: focuses from about 2 cm" : "Hold about 10 to 15 cm away, pinch to crop in").padding(.bottom, 8)
+                }
+                if m.mode == .moon && !m.busy { badge("Aim at the moon. A tripod or a steady rest helps").padding(.bottom, 8) }
+                if m.mode == .nightPortrait && !m.busy { badge("Keep the phone and your subject still").padding(.bottom, 8) }
+                if (m.mode == .portrait || m.mode == .nightPortrait) && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
+                if m.proOn && (m.mode == .photo || m.mode == .macro) { ProPanel(m: m).padding(.horizontal, 10).padding(.bottom, 6) }
                 lensChips.padding(.bottom, 10)
             }
         }
@@ -174,7 +190,7 @@ struct ContentView: View {
 
     var lensChips: some View {
         HStack(spacing: 8) {
-            if !m.isFront && m.mode != .portrait {
+            if !m.isFront && !m.mode.hidesChips {
                 let z = m.displayZoom
                 let near = m.nearestStop(z)
                 ForEach(m.zoomStops, id: \.self) { stop in
@@ -216,7 +232,7 @@ struct ContentView: View {
                         .foregroundColor(m.timer > 0 ? accent : .white)
                     }
                 }
-                if m.mode != .night && m.mode != .video && m.mode != .longExp && m.mode != .scan && (m.isFront || m.mode == .photo) {
+                if m.mode != .night && m.mode != .video && m.mode != .longExp && m.mode != .scan && (m.isFront || m.mode == .photo || m.mode == .macro) {
                     Button { m.cycleFlash() } label: {
                         Image(systemName: flashIcon).font(.system(size: 18, weight: .semibold))
                             .foregroundColor(m.flash == .off ? .white : accent)
@@ -340,32 +356,35 @@ struct ContentView: View {
     }
 
     var extrasSheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("More modes").font(.title3.bold()).padding(.top, 24)
-            ForEach(CamMode.extraModes, id: \.self) { mode in
-                Button {
-                    showExtras = false
-                    m.setMode(mode)
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: mode.icon).font(.title3).frame(width: 34).foregroundColor(accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(mode.title).font(.headline).foregroundColor(m.mode == mode ? accent : .white)
-                            Text(mode.blurb).font(.footnote).foregroundColor(.white.opacity(0.65))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("More modes").font(.title3.bold()).padding(.top, 24)
+                ForEach(CamMode.extraModes, id: \.self) { mode in
+                    Button {
+                        showExtras = false
+                        m.setMode(mode)
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: mode.icon).font(.title3).frame(width: 34).foregroundColor(accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mode.title).font(.headline).foregroundColor(m.mode == mode ? accent : .white)
+                                Text(mode.blurb).font(.footnote).foregroundColor(.white.opacity(0.65))
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer()
+                            if m.mode == mode { Image(systemName: "checkmark").foregroundColor(accent) }
                         }
-                        Spacer()
-                        if m.mode == mode { Image(systemName: "checkmark").foregroundColor(accent) }
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.08)))
                     }
-                    .padding(14)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.08)))
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+                Text("More modes are coming soon.").font(.footnote).foregroundColor(.white.opacity(0.5)).padding(.top, 4)
             }
-            Text("More modes are coming soon.").font(.footnote).foregroundColor(.white.opacity(0.5)).padding(.top, 4)
-            Spacer(minLength: 0)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 28)
         }
-        .padding(.horizontal, 20)
-        .presentationDetents([.height(CGFloat(130 + CamMode.extraModes.count * 92))])
+        .presentationDetents([.medium, .large])
         .preferredColorScheme(.dark)
     }
 

@@ -8,13 +8,15 @@ import CoreMotion
 import VideoToolbox
 import CoreML
 
-enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO", scan = "SCAN", starTrails = "TRAILS", astro = "ASTRO" }
+enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO", scan = "SCAN", starTrails = "TRAILS", astro = "ASTRO", macro = "MACRO", nightPortrait = "NIGHT PORTRAIT", moon = "MOON" }
 
 extension CamMode {
     // Modes tucked into the "::" popup next to the mode selector. More will be added here.
-    var isExtra: Bool { self == .longExp || self == .scan || self == .starTrails || self == .astro }
+    var isExtra: Bool { self == .longExp || self == .scan || self == .starTrails || self == .astro || self == .macro || self == .nightPortrait || self == .moon }
     static var mainModes: [CamMode] { allCases.filter { !$0.isExtra } }
-    static var extraModes: [CamMode] { [.astro, .starTrails, .longExp, .scan] }
+    static var extraModes: [CamMode] { [.nightPortrait, .moon, .macro, .astro, .starTrails, .longExp, .scan] }
+    var backOnly: Bool { self == .macro || self == .moon || self == .nightPortrait }       // these use the back camera
+    var hidesChips: Bool { self == .portrait || self == .nightPortrait || self == .macro }  // no zoom chips here
 
     var title: String {
         switch self {
@@ -25,6 +27,9 @@ extension CamMode {
         case .scan: return "Document scan"
         case .starTrails: return "Star trails"
         case .astro: return "Astro photography"
+        case .macro: return "Macro"
+        case .nightPortrait: return "Night portrait"
+        case .moon: return "Moon"
         case .video: return "Video"
         }
     }
@@ -35,6 +40,9 @@ extension CamMode {
         case .scan: return "Scan pages: automatic edges, flattened, saved as images and a PDF"
         case .starTrails: return "Stars draw streaks. Needs a tripod. Keeps the brightest pixels of many long frames"
         case .astro: return "Night sky and very dark scenes. Needs a tripod. Stacks many long frames for clean detail"
+        case .macro: return "Close-ups, sharpened for fine detail. Focuses from about 10 cm (closer on Pro iPhones)"
+        case .nightPortrait: return "Portrait blur in the dark. Stacks frames for clean light, then blurs the background"
+        case .moon: return "Locks the exposure for the bright moon, stacks many frames and sharpens the craters"
         default: return ""
         }
     }
@@ -45,6 +53,9 @@ extension CamMode {
         case .scan: return "doc.text.viewfinder"
         case .starTrails: return "sparkles"
         case .astro: return "moon.stars"
+        case .macro: return "plus.magnifyingglass"
+        case .nightPortrait: return "moon.circle.fill"
+        case .moon: return "moon.fill"
         default: return "camera"
         }
     }
@@ -161,6 +172,37 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var torchOn = false { didSet { applyTorch() } }
     private var nightLong = false
     private var nightCustomExp = false
+    // 1.19: pro controls, viewfinder aids, macro, night portrait, moon
+    let aids = Aids()
+    @Published var proOn = false { didSet { proChanged() } }
+    @Published var isoAuto = true { didSet { applyPro() } }
+    @Published var shutterAuto = true { didSet { applyPro() } }
+    @Published var wbAuto = true { didSet { applyPro() } }
+    @Published var focusAuto = true { didSet { applyPro() } }
+    @Published var proISO: Float = 100 { didSet { if !isoAuto { applyPro() } } }
+    @Published var proShutterT: Double = 0.5 { didSet { if !shutterAuto { applyPro() } } }
+    @Published var proKelvin: Float = 5000 { didSet { if !wbAuto { applyPro() } } }
+    @Published var proFocusPos: Float = 0.5 { didSet { if !focusAuto { applyPro() } } }
+    @Published var liveISO: Float = 100
+    @Published var liveDur: Double = 1.0 / 60
+    @Published var liveKelvin: Float = 5000
+    @Published var liveLens: Float = 0.5
+    @Published var isoRange: ClosedRange<Float> = 25...2500
+    @Published var durRange: ClosedRange<Double> = (1.0 / 8000)...1.0
+    @Published var gridOn = false { didSet { UserDefaults.standard.set(gridOn, forKey: "gridOn") } }
+    @Published var levelOn = false { didSet { UserDefaults.standard.set(levelOn, forKey: "levelOn"); updateMotionNeed() } }
+    @Published var histOn = false { didSet { UserDefaults.standard.set(histOn, forKey: "histOn"); updateAnalysis() } }
+    @Published var peakOn = false { didSet { UserDefaults.standard.set(peakOn, forKey: "peakOn"); updateAnalysis() } }
+    @Published var zebraOn = false { didSet { UserDefaults.standard.set(zebraOn, forKey: "zebraOn"); updateAnalysis() } }
+    @Published var macroUW = false
+    private let analysisOut = AVCaptureVideoDataOutput()
+    private let analysisQ = DispatchQueue(label: "lens.analysis")
+    private var lastAnalysis = Date.distantPast
+    private var autoTarget = 0.0
+    private var zoomMoon = false
+    private var npDepth: AVDepthData?
+    private var npMatte: AVPortraitEffectsMatte?
+    private var npOrient: Int32 = 6
     private var burstOn = false
     private var burstCount = 0
     private var burstBest: CIImage?
@@ -194,6 +236,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         burstFrames = d.object(forKey: "burstFrames") as? Int ?? 10
         videoEnhance = d.object(forKey: "videoEnhance") as? Bool ?? false
         enhanceStart = d.object(forKey: "enhanceStart") as? Double ?? 5
+        gridOn = d.object(forKey: "gridOn") as? Bool ?? false
+        levelOn = d.object(forKey: "levelOn") as? Bool ?? false
+        histOn = d.object(forKey: "histOn") as? Bool ?? false
+        peakOn = d.object(forKey: "peakOn") as? Bool ?? false
+        zebraOn = d.object(forKey: "zebraOn") as? Bool ?? false
     }
     private var lastFocusNorm = CGPoint(x: 0.5, y: 0.5)
 
@@ -254,12 +301,20 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     private func selectBack() {
-        if mode == .portrait,
+        let ultra = backLenses.first { $0.deviceType == .builtInUltraWideCamera }
+        let wide = backLenses.first { $0.deviceType == .builtInWideAngleCamera } ?? backLenses.first
+        if mode == .portrait || mode == .nightPortrait,
            let dw = AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
                  ?? AVCaptureDevice.default(.builtInDualCamera, for: .video, position: .back) {
             let z = dw.virtualDeviceSwitchOverVideoZoomFactors.first.map { CGFloat(truncating: $0) } ?? 1
             select(dw, zoom: z)
-        } else if let w = backLenses.first(where: { $0.deviceType == .builtInWideAngleCamera }) ?? backLenses.first {
+        } else if mode == .macro {
+            // Pro iPhones: the ultra-wide focuses up close. Other models: the main camera, from about 10 cm.
+            if let u = ultra, u.isFocusModeSupported(.continuousAutoFocus) { macroUW = true; select(u) }
+            else if let w = wide { macroUW = false; select(w) }
+        } else if mode == .moon, let w = wide {
+            select(w, zoom: 10)
+        } else if let w = wide {
             select(w)
         }
     }
@@ -267,12 +322,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     func select(_ d: AVCaptureDevice, zoom z: CGFloat = 1) {
         current = d
         zoom = z
-        let portrait = mode == .portrait
+        let portrait = mode == .portrait || mode == .nightPortrait
         let video = mode == .video
+        let macroNow = mode == .macro, moonNow = mode == .moon
         let vstab = videoStabMode()
         let mirrorNow = mirrorSelfie
         let vfps = videoFPS
-        let fast = !rawMode && !appleProc && mode != .portrait && mode != .video      // 60 fps viewfinder when possible
+        let fast = !rawMode && !appleProc && !portrait && mode != .video      // 60 fps viewfinder when possible
         let bias: Float = (rawMode ? -1.0 : 0) + exposureBias    // protect highlights in RAW, plus the exposure slider
         queue.async {
             self.output.isPortraitEffectsMatteDeliveryEnabled = false
@@ -331,6 +387,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             d.videoZoomFactor = dz
             let softNow = max(1, z / dz)
             d.setExposureTargetBias(min(max(bias, d.minExposureTargetBias), d.maxExposureTargetBias))
+            if d.isAutoFocusRangeRestrictionSupported {
+                d.autoFocusRangeRestriction = macroNow ? .near : (moonNow ? .far : .none)     // macro: close focus. moon: far focus.
+            }
+            if moonNow {                                                                       // meter and focus on the middle of the frame
+                if d.isFocusPointOfInterestSupported { d.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+                if d.isExposurePointOfInterestSupported { d.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+            }
             d.unlockForConfiguration()
             if !self.session.isRunning { self.session.startRunning() }
             DispatchQueue.main.async {
@@ -341,6 +404,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 self.updateMotionNeed()
                 self.faceRect = nil; self.eyePoint = nil; self.locked = false
                 self.applyBias()
+                if self.proOn { self.applyPro() }
+                self.updateAnalysis()
                 if self.mode == .video && self.torchOn { self.applyTorch() }
                 if let c = self.previewLayer?.connection, c.isVideoStabilizationSupported {
                     c.preferredVideoStabilizationMode = video ? vstab : .auto      // steadier viewfinder; in video it matches the recording crop
@@ -410,8 +475,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     func setMode(_ m: CamMode) {
         guard m != mode, !busy, !recording, !enhancing else { return }
+        let was = mode
         mode = m
         if m != .video && torchOn { torchOn = false }
+        if proOn && m != .photo && m != .macro { proOn = false }
+        if m == .moon { exposureBias = -1.5 } else if was == .moon { exposureBias = 0 }      // the bright moon needs less exposure
         Haptic.select()
         updateMotionNeed()
         faceRect = nil; eyePoint = nil
@@ -420,11 +488,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             AVCaptureDevice.requestAccess(for: .audio) { _ in
                 DispatchQueue.main.async { if !self.isFront { self.selectBack() } else { self.reselect() } }
             }
-        } else if !isFront { selectBack() } else { reselect() }
+        } else if !isFront || m.backOnly { selectBack() } else { reselect() }
     }
 
     func flip() {
         guard !busy, !recording, !enhancing else { return }
+        if mode.backOnly { note("This mode uses the back camera"); return }
         if isFront { selectBack() }
         else if let f = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) { select(f) }
     }
@@ -538,11 +607,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         locked = false
         manualUntil = Date().addingTimeInterval(5)
         extendFocusBox()
+        let manualF = proOn && !focusAuto, manualE = proOn && (!isoAuto || !shutterAuto)
         queue.async {
             guard let d = self.device else { return }
             try? d.lockForConfiguration()
-            if d.isFocusPointOfInterestSupported { d.focusPointOfInterest = dp; d.focusMode = .autoFocus }
-            if d.isExposurePointOfInterestSupported {
+            if d.isFocusPointOfInterestSupported && !manualF { d.focusPointOfInterest = dp; d.focusMode = .autoFocus }
+            if d.isExposurePointOfInterestSupported && !manualE {
                 d.exposurePointOfInterest = dp; d.exposureMode = .continuousAutoExposure
             }
             d.unlockForConfiguration()
@@ -595,6 +665,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     // Focus on a point without showing the tap box (used for faces and eyes)
     func focusDevice(atLayerPoint lp: CGPoint) {
         guard let layer = previewLayer else { return }
+        if proOn && (!focusAuto || !isoAuto || !shutterAuto) { return }
         let dp = layer.captureDevicePointConverted(fromLayerPoint: lp)
         queue.async {
             guard let d = self.device else { return }
@@ -614,6 +685,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             let dark = self.darkScene ? (iso > 500 || dur > 1.0 / 30) : (iso > 800 || dur > 1.0 / 20)
             let show = dark && self.mode == .photo && self.lowLightHintOn && !self.busy && !self.recording
             if show != self.darkScene { self.darkScene = show }
+            if self.proOn { self.refreshLive(d) }
         }
     }
 
@@ -696,11 +768,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         if timer > 0 { startCountdown { self.captureNow() } } else { captureNow() }
     }
 
-    private var needsSuperZoom: Bool { mode == .photo && !rawMode && displayZoom >= superZoomStart }
-    private var needsHDR: Bool { hdrOn && mode == .photo && !rawMode && !appleProc && !needsSuperZoom }
+    private var needsSuperZoom: Bool { mode == .moon || (mode == .photo && !rawMode && displayZoom >= superZoomStart) }
+    private var needsHDR: Bool { hdrOn && mode == .photo && !rawMode && !appleProc && !needsSuperZoom && !proOn }
 
     private func captureNow() {
-        if steady || needsSuperZoom || mode == .night { waitSteady { self.performCapture() } } else { performCapture() }
+        if steady || needsSuperZoom || mode == .night || mode == .nightPortrait { waitSteady { self.performCapture() } } else { performCapture() }
     }
 
     private func performCapture() {
@@ -713,6 +785,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         if mode == .longExp { startLong(); return }
         if mode == .astro { startTripodStack(trails: false); return }
         if mode == .starTrails { startTripodStack(trails: true); return }
+        if mode == .nightPortrait { startNightPortrait(); return }
         let raw = rawMode && mode == .photo, fl = flash, m = mode
         let screen = isFront && needsFlash()
         let apple = captureApple
@@ -756,7 +829,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 } else {
                     s = AVCapturePhotoSettings(format: self.bgra)
                     s.photoQualityPrioritization = .speed
-                    if m == .photo, !screen, self.output.supportedFlashModes.contains(fl) { s.flashMode = fl }
+                    if m == .photo || m == .macro, !screen, self.output.supportedFlashModes.contains(fl) { s.flashMode = fl }
                 }
                 self.quiet(s)
                 self.full(s)
@@ -785,14 +858,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 return
             }
             if self.captureMode == .portrait { self.portrait(photo); return }
+            if self.captureMode == .nightPortrait && self.nightRef == nil { self.nightPortraitFirst(photo); return }
             if self.captureApple { self.appleSave(photo); return }
             guard let pb = photo.pixelBuffer else { self.fail(); return }
             if self.zoomBurstOn { self.zoomStep(photo, pb); return }
             if self.hdrBurstOn { self.hdrStep(photo, pb); return }
             if self.burstOn { self.burstStep(photo, pb); return }
             switch self.captureMode {
-            case .night, .longExp, .starTrails, .astro: self.nightStep(photo, pb)
-            case .portrait, .video, .scan: break
+            case .night, .longExp, .starTrails, .astro, .nightPortrait: self.nightStep(photo, pb)
+            case .portrait, .video, .scan, .moon: break
+            case .macro: self.savePNG(self.mirror(self.macroSharpen(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo)))))
             case .photo: self.savePNG(self.mirror(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo))))
             }
         }
@@ -842,6 +917,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             self.accNow = 0.5 * self.accNow + 0.5 * shake
             self.gyroPeak = max(self.gyroPeak, spin)       // highest values since the last scene check
             self.accPeak = max(self.accPeak, shake)
+            if self.levelOn {                                    // horizon level for the viewfinder
+                let g = dm.gravity
+                let flat = abs(g.z) > 0.9
+                var deg = atan2(g.x, -g.y) * 180 / .pi
+                deg -= (deg / 90).rounded() * 90
+                let t = self.aids.tilt * 0.6 + deg * 0.4
+                if abs(t - self.aids.tilt) > 0.1 || flat != self.aids.flat {
+                    self.aids.tilt = t; self.aids.flat = flat; self.aids.gx = g.x; self.aids.gy = g.y
+                }
+            }
             let k = self.steadyScale()
             let s = self.shaky ? self.gyroNow > 0.05 * k : self.gyroNow > 0.07 * k
             if self.monitorGyro && s != self.shaky { self.shaky = s }
@@ -850,8 +935,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     // Keep the gyroscope running only while something needs it
     func updateMotionNeed() {
-        monitorGyro = displayZoom >= 5 && mode == .photo && !isFront
-        let need = monitorGyro || waiting || zoomBurstOn || mode == .night
+        monitorGyro = displayZoom >= 5 && (mode == .photo || mode == .moon) && !isFront
+        let need = monitorGyro || waiting || zoomBurstOn || mode == .night || mode == .nightPortrait || levelOn
         if need { startMotion() }
         else if motionOn { motion.stopDeviceMotionUpdates(); motionOn = false }
         if !monitorGyro && shaky { shaky = false }
@@ -970,6 +1055,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     private func nightStep(_ photo: AVCapturePhoto, _ pb: CVPixelBuffer) {
         var f = CIImage(cvPixelBuffer: pb)
+        if captureMode == .nightPortrait { f = f.oriented(forExifOrientation: orient(photo)) }     // the depth frame is already upright
         let hand = !(nightTripod || nightLong)           // handheld Low Light: judge every frame for shake
         let sharp: Float = hand ? max(sharpness(f), 0.01) : 1
         let w = hand ? Double(sharp * sharp) : 1.0       // sharper frames count more
@@ -1027,7 +1113,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let boosted = wasTripod || nightCustomExp          // brightness lost to the ISO limit is added back
         nightCustomExp = false
         defer { DispatchQueue.main.async { self.busy = false; self.progress = 0; self.tripodRunning = false } }
-        guard let acc = nightAcc, let ref = nightRef else { return }
+        guard let acc0 = nightAcc, let ref = nightRef else { return }
+        let acc = captureMode == .nightPortrait ? nightPortraitBlur(acc0) : acc0
         let r = ref.extent.insetBy(dx: ref.extent.width * 0.015, dy: ref.extent.height * 0.015)
         var img = acc.cropped(to: r).transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
 
@@ -1304,6 +1391,8 @@ extension CameraModel {
         zoomTotal = displayZoom
         zoomSoft = softScale
         zoomFrames = zoomTotal >= 15 ? 12 : (zoomTotal >= 6 ? 9 : 6)
+        zoomMoon = mode == .moon
+        if zoomMoon { zoomFrames = 14 }
         busy = true; progress = 0
         zoomBurstOn = true
         processing = true
@@ -1382,6 +1471,7 @@ extension CameraModel {
         let us = CIFilter.unsharpMask()
         us.inputImage = img; us.radius = 2.0; us.intensity = 0.7
         img = us.outputImage ?? img
+        if zoomMoon { img = moonEnhance(img) }
         // the part of the frame the viewfinder showed beyond the camera's own zoom limit
         if soft > 1.01 {
             let e = img.extent
@@ -2014,6 +2104,321 @@ extension CameraModel {
             try? d.lockForConfiguration()
             d.setExposureModeCustom(duration: CMTimeMakeWithSeconds(cap, preferredTimescale: 1_000_000), iso: newISO) { _ in go() }
             d.unlockForConfiguration()
+        }
+    }
+}
+
+
+// MARK: Pro controls, viewfinder aids, macro, night portrait, moon
+
+extension CameraModel {
+    // ---- Pro controls
+
+    func shutterSeconds(_ t: Double) -> Double {
+        let a = log(durRange.lowerBound), b = log(durRange.upperBound)
+        return exp(a + min(max(t, 0), 1) * (b - a))
+    }
+
+    func shutterT(for s: Double) -> Double {
+        let a = log(durRange.lowerBound), b = log(durRange.upperBound)
+        guard b > a else { return 0.5 }
+        return min(max((log(max(s, durRange.lowerBound)) - a) / (b - a), 0), 1)
+    }
+
+    // p: 0 ISO, 1 shutter, 2 white balance, 3 focus. Going manual starts from what the camera is doing now.
+    func proSetAuto(_ p: Int, _ auto: Bool) {
+        if !auto {
+            switch p {
+            case 0: proISO = liveISO
+            case 1: proShutterT = shutterT(for: liveDur)
+            case 2: proKelvin = liveKelvin
+            default: proFocusPos = liveLens
+            }
+        }
+        switch p {
+        case 0: isoAuto = auto
+        case 1: shutterAuto = auto
+        case 2: wbAuto = auto
+        default: focusAuto = auto
+        }
+    }
+
+    fileprivate func proChanged() {
+        if proOn { applyPro() } else { proReset() }
+    }
+
+    fileprivate func proReset() {
+        isoAuto = true; shutterAuto = true; wbAuto = true; focusAuto = true
+        queue.async {
+            guard let d = self.device else { return }
+            do { try d.lockForConfiguration() } catch { return }
+            defer { d.unlockForConfiguration() }
+            if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+            if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+            if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+        }
+        applyBias()
+    }
+
+    func applyPro() {
+        guard proOn else { return }
+        let iA = isoAuto, sA = shutterAuto, wA = wbAuto, fA = focusAuto
+        let iso = proISO, t = proShutterT, k = proKelvin, pos = proFocusPos
+        let held = autoTarget
+        queue.async {
+            guard let d = self.device else { return }
+            let f = d.activeFormat
+            let minD = max(f.minExposureDuration.seconds, 1.0 / 8000), maxD = min(f.maxExposureDuration.seconds, 1.0)
+            let minI = f.minISO, maxI = f.maxISO
+            do { try d.lockForConfiguration() } catch { return }
+            defer { d.unlockForConfiguration() }
+
+            if iA && sA {
+                if d.exposureMode == .custom, d.isExposureModeSupported(.continuousAutoExposure) {
+                    d.exposureMode = .continuousAutoExposure
+                }
+            } else {
+                // the value left on AUTO keeps the brightness the camera had metered, so one slider changes only one thing
+                let target = held > 0 ? held : max(d.exposureDuration.seconds * Double(d.iso), 1e-9)
+                let manualD = exp(log(minD) + t * (log(maxD) - log(minD)))
+                var dur = manualD
+                var isoV = min(max(iso, minI), maxI)
+                if !sA && iA { isoV = Float(min(max(target / manualD, Double(minI)), Double(maxI))) }
+                else if sA && !iA { dur = min(max(target / Double(isoV), minD), maxD) }
+                d.setExposureModeCustom(duration: CMTimeMakeWithSeconds(dur, preferredTimescale: 1_000_000),
+                                        iso: isoV, completionHandler: nil)
+            }
+
+            if wA {
+                if d.whiteBalanceMode == .locked, d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                    d.whiteBalanceMode = .continuousAutoWhiteBalance
+                }
+            } else if d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
+                let tt = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: k, tint: 0)
+                var g = d.deviceWhiteBalanceGains(for: tt)
+                let mx = d.maxWhiteBalanceGain
+                g.redGain = min(max(g.redGain, 1), mx)
+                g.greenGain = min(max(g.greenGain, 1), mx)
+                g.blueGain = min(max(g.blueGain, 1), mx)
+                d.setWhiteBalanceModeLocked(with: g, completionHandler: nil)
+            }
+
+            if fA {
+                if d.focusMode == .locked, !self.locked, d.isFocusModeSupported(.continuousAutoFocus) {
+                    d.focusMode = .continuousAutoFocus
+                }
+            } else if d.isLockingFocusWithCustomLensPositionSupported {
+                d.setFocusModeLocked(lensPosition: min(max(pos, 0), 1), completionHandler: nil)
+            }
+        }
+    }
+
+    // Numbers shown next to AUTO, refreshed by the scene timer while Pro is open
+    fileprivate func refreshLive(_ d: AVCaptureDevice) {
+        let f = d.activeFormat
+        liveISO = d.iso
+        liveDur = d.exposureDuration.seconds
+        liveLens = d.lensPosition
+        if d.exposureMode != .custom { autoTarget = liveDur * Double(liveISO) }
+        var g = d.deviceWhiteBalanceGains
+        let mx = d.maxWhiteBalanceGain
+        g.redGain = min(max(g.redGain, 1), mx)
+        g.greenGain = min(max(g.greenGain, 1), mx)
+        g.blueGain = min(max(g.blueGain, 1), mx)
+        liveKelvin = d.temperatureAndTintValues(for: g).temperature
+        let ir = f.minISO...f.maxISO
+        if ir != isoRange { isoRange = ir }
+        let lo = max(f.minExposureDuration.seconds, 1.0 / 8000), hi = min(f.maxExposureDuration.seconds, 1.0)
+        if hi > lo, (lo...hi) != durRange { durRange = lo...hi }
+    }
+
+    // ---- Viewfinder aids: histogram, focus peaking and zebra come from a small video output
+
+    func updateAnalysis() {
+        let want = (histOn || peakOn || zebraOn) && mode != .scan
+        queue.async {
+            if want {
+                if !self.session.outputs.contains(self.analysisOut) {
+                    self.analysisOut.alwaysDiscardsLateVideoFrames = true
+                    self.analysisOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+                    self.analysisOut.setSampleBufferDelegate(self, queue: self.analysisQ)
+                    self.session.beginConfiguration()
+                    if self.session.canAddOutput(self.analysisOut) { self.session.addOutput(self.analysisOut) }
+                    self.session.commitConfiguration()
+                }
+                if let c = self.analysisOut.connection(with: .video) {
+                    if c.isVideoOrientationSupported { c.videoOrientation = .portrait }
+                    if c.isVideoMirroringSupported {
+                        c.automaticallyAdjustsVideoMirroring = false
+                        c.isVideoMirrored = self.device?.position == .front
+                    }
+                }
+            } else if self.session.outputs.contains(self.analysisOut) {
+                self.session.beginConfiguration()
+                self.session.removeOutput(self.analysisOut)
+                self.session.commitConfiguration()
+            }
+        }
+    }
+
+    // ---- Macro
+
+    fileprivate func macroSharpen(_ img: CIImage) -> CIImage {
+        let us = CIFilter.unsharpMask()
+        us.inputImage = img; us.radius = 1.6; us.intensity = 0.6
+        return (us.outputImage ?? img).cropped(to: img.extent)
+    }
+
+    // ---- Moon
+
+    fileprivate func moonEnhance(_ img: CIImage) -> CIImage {
+        let e = img.extent
+        var out = img
+        let big = CIFilter.unsharpMask()               // local contrast: brings out the craters and the dark maria
+        big.inputImage = out; big.radius = Float(e.width * 0.012); big.intensity = 0.6
+        out = big.outputImage ?? out
+        let fine = CIFilter.unsharpMask()
+        fine.inputImage = out; fine.radius = 2.4; fine.intensity = 1.0
+        out = fine.outputImage ?? out
+        let cc = CIFilter.colorControls()
+        cc.inputImage = out; cc.contrast = 1.12; cc.saturation = 0.85
+        out = cc.outputImage ?? out
+        return out.cropped(to: e)
+    }
+
+    // ---- Night portrait: one depth frame, then a Low Light stack; the blur is added at the end
+
+    fileprivate func portraitSettings() -> AVCapturePhotoSettings {
+        output.isDepthDataDeliveryEnabled = output.isDepthDataDeliverySupported
+        let codec: AVVideoCodecType = output.availablePhotoCodecTypes.contains(.hevc) ? .hevc : .jpeg
+        let s = AVCapturePhotoSettings(format: [AVVideoCodecKey: codec])
+        s.photoQualityPrioritization = .speed
+        if output.isDepthDataDeliveryEnabled {
+            s.isDepthDataDeliveryEnabled = true
+            s.embedsDepthDataInPhoto = true
+            if output.isPortraitEffectsMatteDeliveryEnabled {
+                s.isPortraitEffectsMatteDeliveryEnabled = true
+                s.embedsPortraitEffectsMatteInPhoto = true
+            }
+            s.enabledSemanticSegmentationMatteTypes = output.enabledSemanticSegmentationMatteTypes
+        }
+        quiet(s)
+        full(s)
+        return s
+    }
+
+    fileprivate func startNightPortrait() {
+        busy = true; progress = 0
+        nightTripod = false; nightLong = false; nightTrails = false
+        nightFrames = 10
+        nightStop = false
+        tripodRunning = false
+        portraitFocus = currentFocusNorm()
+        npDepth = nil; npMatte = nil
+        Sounds.shared.nightStart()
+        proc.async {
+            self.nightAcc = nil; self.nightRef = nil; self.nightCount = 0
+            self.zoomBest = 0; self.zoomWSum = 0
+            self.queue.async {
+                self.setConnMirror(false)
+                self.output.capturePhoto(with: self.portraitSettings(), delegate: self)
+            }
+        }
+    }
+
+    // The first frame carries the depth map. It becomes the reference of the stack.
+    fileprivate func nightPortraitFirst(_ photo: AVCapturePhoto) {
+        guard let data = photo.fileDataRepresentation(),
+              let base = CIImage(data: data, options: [.applyOrientationProperty: true]),
+              let flat = flatten(base, base.extent) else { fail(); return }
+        nightRef = flat; nightAcc = flat; nightO = 1
+        npDepth = photo.depthData
+        npMatte = photo.portraitEffectsMatte
+        npOrient = orient(photo)
+        zoomBest = max(sharpness(base), 0.01)
+        zoomWSum = Double(zoomBest * zoomBest)
+        nightCount = 1
+        let p = 1.0 / Double(nightFrames)
+        DispatchQueue.main.async { self.progress = p }
+        handheldExposure { self.nightGrab() }
+    }
+
+    fileprivate func nightPortraitBlur(_ img: CIImage) -> CIImage {
+        defer { npDepth = nil; npMatte = nil }
+        guard let dd = npDepth else {
+            DispatchQueue.main.async { self.note("No depth data, saved without blur") }
+            return img
+        }
+        let o = CGImagePropertyOrientation(rawValue: UInt32(npOrient)) ?? .right
+        let map = dd.applyingExifOrientation(o).converting(toDepthDataType: kCVPixelFormatType_DisparityFloat32).depthDataMap
+        var out = portraitBlur(img, map, focus: portraitFocus)
+        if let pem = npMatte?.applyingExifOrientation(o) {
+            let e = img.extent
+            let m = CIImage(cvPixelBuffer: pem.mattingImage)
+            let mask = m.transformed(by: CGAffineTransform(scaleX: e.width / m.extent.width, y: e.height / m.extent.height))
+            let f = CIFilter.blendWithMask()
+            f.inputImage = img; f.backgroundImage = out; f.maskImage = mask
+            if let r = f.outputImage { out = r.cropped(to: e) }
+        }
+        return out
+    }
+}
+
+extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        let now = Date()
+        guard now.timeIntervalSince(lastAnalysis) > 0.12, !busy, !recording, !processing else { return }
+        lastAnalysis = now
+        let wantH = histOn, wantP = peakOn, wantZ = zebraOn
+        guard wantH || wantP || wantZ, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return }
+        let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let bpr = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        guard w > 64, h > 64 else { return }
+        let p = base.assumingMemoryBound(to: UInt8.self)
+        func L(_ x: Int, _ y: Int) -> Int { Int(p[min(max(y, 0), h - 1) * bpr + min(max(x, 0), w - 1)]) }
+
+        var hist = [Float](repeating: 0, count: 64)
+        if wantH {
+            let sx = max(w / 160, 1), sy = max(h / 160, 1)
+            var y = 0
+            while y < h {
+                var x = 0
+                while x < w { hist[L(x, y) >> 2] += 1; x += sx }
+                y += sy
+            }
+            let mx = max(hist.max() ?? 1, 1)
+            hist = hist.map { ($0 / mx).squareRoot() }
+        }
+
+        let gw = Aids.gw, gh = Aids.gh
+        var peaks = [Bool](repeating: false, count: gw * gh)
+        var zebra = [Bool](repeating: false, count: gw * gh)
+        if wantP || wantZ {
+            let dx = max(w / (gw * 4), 1), dy = max(h / (gh * 4), 1)
+            for gy in 0..<gh {
+                for gx in 0..<gw {
+                    let cx = (gx * 2 + 1) * w / (2 * gw), cy = (gy * 2 + 1) * h / (2 * gh)
+                    let pts = [(cx - dx, cy - dy), (cx + dx, cy - dy), (cx - dx, cy + dy), (cx + dx, cy + dy)]
+                    if wantP {
+                        for (x, y) in pts {
+                            let g = abs(L(x + 2, y) - L(x - 2, y)) + abs(L(x, y + 2) - L(x, y - 2))
+                            if g > 44 { peaks[gy * gw + gx] = true; break }
+                        }
+                    }
+                    if wantZ {
+                        let avg = (L(cx, cy) + L(cx + dx, cy) + L(cx, cy + dy) + L(cx - dx, cy - dy)) / 4
+                        if avg >= 240 { zebra[gy * gw + gx] = true }
+                    }
+                }
+            }
+        }
+        DispatchQueue.main.async {
+            if wantH { self.aids.hist = hist }
+            if wantP { self.aids.peaks = peaks }
+            if wantZ { self.aids.zebra = zebra }
         }
     }
 }
