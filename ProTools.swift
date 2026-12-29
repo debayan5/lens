@@ -12,6 +12,12 @@ final class Aids: ObservableObject {
     @Published var flat = false               // phone lying flat: the line has no meaning
     @Published var gx: Double = 0
     @Published var gy: Double = 0
+    // Zoom Lock
+    @Published var lockLocked = false
+    @Published var lockProgress = 0.0          // 0...1 towards the automatic lock
+    @Published var lockX = 0.0                 // -1...1: where the window sits inside the margin
+    @Published var lockY = 0.0
+    var lockM: CGFloat = 1                     // how much wider than the screen the camera looks
 }
 
 struct GridLines: View {
@@ -174,5 +180,56 @@ struct ProPanel: View {
         .foregroundColor(.white)
         .padding(10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+// Zoom Lock status: a ring that fills while you hold steady, then a lock.
+struct ZoomLockBadge: View {
+    @ObservedObject var a: Aids
+    private let accent = Color(red: 1.0, green: 0.8, blue: 0.0)
+
+    var body: some View {
+        HStack(spacing: 7) {
+            ZStack {
+                Circle().stroke(Color.white.opacity(0.25), lineWidth: 2)
+                Circle().trim(from: 0, to: a.lockLocked ? 1 : CGFloat(a.lockProgress))
+                    .stroke(accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Image(systemName: a.lockLocked ? "lock.fill" : "lock.open.fill")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundColor(a.lockLocked ? accent : .white)
+            }
+            .frame(width: 20, height: 20)
+            Text(a.lockLocked ? "Zoom Lock: locked. Take the shot" : "Zoom Lock: hold steady or tap")
+                .font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Capsule().fill(.ultraThinMaterial))
+        .overlay(Capsule().stroke(a.lockLocked ? accent : Color.clear, lineWidth: 1))
+        .animation(.easeOut(duration: 0.15), value: a.lockLocked)
+    }
+}
+
+// Like Samsung's zoom map: a small tall frame in the top right. Its border turns yellow when the zoom is locked.
+// The small box inside shows where the visible window sits inside the stabilizing margin.
+struct ZoomLockMap: View {
+    @ObservedObject var a: Aids
+    private let accent = Color(red: 1.0, green: 0.8, blue: 0.0)
+
+    var body: some View {
+        let w: CGFloat = 50, h: CGFloat = 68
+        let m = max(a.lockM, 1.01)
+        let ww = w / m, wh = h / m
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.35))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(a.lockLocked ? accent : Color.white.opacity(0.7), lineWidth: a.lockLocked ? 2 : 1)
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .stroke(Color.white.opacity(0.9), lineWidth: 1)
+                .frame(width: ww, height: wh)
+                .offset(x: CGFloat(a.lockX) * (w - ww) / 2, y: CGFloat(a.lockY) * (h - wh) / 2)
+        }
+        .frame(width: w, height: h)
     }
 }

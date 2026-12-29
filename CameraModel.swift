@@ -188,6 +188,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var zoomLockOff = CGSize.zero
     private var zoomLockW: CGFloat = 0
     private var burstLockOff = CGSize.zero
+    private var lockPub: TimeInterval = 0
+    @Published var zoomLockAuto = true { didSet { UserDefaults.standard.set(zoomLockAuto, forKey: "zoomLockAuto"); lockEngine.autoLock = zoomLockAuto } }
+    @Published var zoomLockFrom: Double = 5 { didSet { UserDefaults.standard.set(zoomLockFrom, forKey: "zoomLockFrom"); refreshZoomLock() } }
     // 1.19: pro controls, viewfinder aids, macro, night portrait, moon
     let aids = Aids()
     @Published var proOn = false { didSet { proChanged() } }
@@ -258,6 +261,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         peakOn = d.object(forKey: "peakOn") as? Bool ?? false
         zebraOn = d.object(forKey: "zebraOn") as? Bool ?? false
         zoomLockLevel = d.object(forKey: "zoomLockLevel") as? Int ?? 1
+        zoomLockAuto = d.object(forKey: "zoomLockAuto") as? Bool ?? true
+        zoomLockFrom = d.object(forKey: "zoomLockFrom") as? Double ?? 5
+        lockEngine.onPhase = { [weak self] locked in            // a tap of feedback when the lock holds or lets go
+            Haptic.impact(locked ? .medium : .light)
+            self?.aids.lockLocked = locked
+        }
     }
     private var lastFocusNorm = CGPoint(x: 0.5, y: 0.5)
 
@@ -345,7 +354,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let evNow = exposureBias
         let lockMNow = CameraModel.lockFactor(level: zoomLockLevel, mode: mode, raw: rawMode, start: superZoomStart,
                                               recording: recording, front: d.position == .front, target: z,
-                                              factor: factor(d), minZoom: d.minAvailableVideoZoomFactor)
+                                              factor: factor(d), minZoom: d.minAvailableVideoZoomFactor, lockFrom: zoomLockFrom)
         let vstab = videoStabMode()
         let mirrorNow = mirrorSelfie
         let vfps = videoFPS
@@ -612,14 +621,14 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     // MARK: Controls
 
     func setZoom(_ z: CGFloat, quiet: Bool = false) {
-        let lv = zoomLockLevel, md = mode, rw = rawMode, st = superZoomStart, rec = recording, fr = isFront
+        let lv = zoomLockLevel, md = mode, rw = rawMode, st = superZoomStart, rec = recording, fr = isFront, lf = zoomLockFrom
         queue.async {
             guard let d = self.device else { return }
             let maxT = CGFloat(self.maxDisplayZoom / self.factor(d))          // 30x on screen, whatever the lens
             let t = min(max(z, d.minAvailableVideoZoomFactor), maxT)
             // Zoom Lock: the camera looks a little wider than the screen shows, the preview slides over the extra room
             let m = CameraModel.lockFactor(level: lv, mode: md, raw: rw, start: st, recording: rec, front: fr,
-                                           target: t, factor: self.factor(d), minZoom: d.minAvailableVideoZoomFactor)
+                                           target: t, factor: self.factor(d), minZoom: d.minAvailableVideoZoomFactor, lockFrom: lf)
             let tl = t / m
             let dz = min(max(tl, d.minAvailableVideoZoomFactor), self.deviceCap(d))     // the camera zooms up to its own limit...
             try? d.lockForConfiguration()
@@ -647,6 +656,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         lastFocusNorm = CGPoint(x: lp.x / max(layer.bounds.width, 1), y: lp.y / max(layer.bounds.height, 1))
         locked = false
         manualUntil = Date().addingTimeInterval(5)
+        if lockEngine.active { lockEngine.requestLock() }           // like Samsung: touching the picture locks the zoom
         extendFocusBox()
         let manualF = (proOn && !focusAuto) || mode.fixedFocus, manualE = (proOn && (!isoAuto || !shutterAuto)) || mode == .moon
         queue.async {
@@ -979,8 +989,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 let o = self.lockEngine.update(rate: dm.rotationRate, at: dm.timestamp)
                 self.lockOffset = o
                 self.previewTransform?(self.lockScale, o)
-                let hot = self.lockEngine.load > 0.85
-                if hot != self.lockHot { self.lockHot = hot }
+                if dm.timestamp - self.lockPub > 0.066 {         // tell the small lock views about 15 times a second
+                    self.lockPub = dm.timestamp
+                    let room = max(Double(self.lockEngine.viewW) * Double(self.lockScale - 1) / 2, 1)
+                    self.aids.lockProgress = self.lockEngine.progress
+                    self.aids.lockX = max(-1, min(1, Double(-o.width) / room))      // where the window sits inside the margin
+                    self.aids.lockY = max(-1, min(1, Double(-o.height) / room))
+                }
             }
             let k = self.steadyScale()
             let s = self.shaky ? self.gyroNow > 0.05 * k : self.gyroNow > 0.07 * k
@@ -2508,10 +2523,10 @@ extension CameraModel {
     // How much wider than the screen the camera looks while Zoom Lock is on (1 = off).
     // It is on exactly where super zoom takes the photo, so every photo can be cropped to what the screen showed.
     static func lockFactor(level: Int, mode: CamMode, raw: Bool, start: Double, recording: Bool, front: Bool,
-                           target: CGFloat, factor: Double, minZoom: CGFloat) -> CGFloat {
+                           target: CGFloat, factor: Double, minZoom: CGFloat, lockFrom: Double) -> CGFloat {
         guard level > 0, !front, !recording else { return 1 }
         guard mode == .moon || (mode == .photo && !raw) else { return 1 }
-        let from = mode == .moon ? 5.0 : max(start, 5)
+        let from = mode == .moon ? max(5, lockFrom) : max(start, 5, lockFrom)
         guard Double(target) * factor >= from else { return 1 }
         let m: CGFloat = level == 2 ? 1.4 : 1.2
         return min(m, max(1, target / max(minZoom, 1)))
@@ -2522,16 +2537,21 @@ extension CameraModel {
     }
 
     fileprivate func setLock(_ m: CGFloat) {
+        let was = lockEngine.active
         lockScale = m
         let on = m > 1.001
         if lockOn != on { lockOn = on }
         lockEngine.active = on
         lockEngine.margin = m
         lockEngine.tau = zoomLockLevel == 2 ? 0.6 : 0.45
-        if !on {
+        lockEngine.autoLock = zoomLockAuto
+        aids.lockM = m
+        if !on || !was {
             lockEngine.reset()
             lockOffset = .zero
-            if lockHot { lockHot = false }
+            aids.lockLocked = false; aids.lockProgress = 0; aids.lockX = 0; aids.lockY = 0
+        } else {
+            lockEngine.geometryChanged()                      // a change of zoom lets the lock go
         }
         refreshLockGeometry()
         previewTransform?(m, lockOffset)

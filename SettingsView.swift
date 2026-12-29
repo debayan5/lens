@@ -168,8 +168,11 @@ struct SettingsView: View {
                     Toggle("Zebra for blown highlights", isOn: $m.zebraOn)
                 }
                 Section("Zoom Lock") {
-                    OptionRow(title: "Steady the zoomed view",
+                    OptionRow(title: "Zoom Lock",
                               options: [("Off", 0), ("Standard", 1), ("Strong", 2)], selection: $m.zoomLockLevel)
+                    OptionRow(title: "Starts at",
+                              options: [("5×", 5.0), ("8×", 8.0), ("10×", 10.0)], selection: $m.zoomLockFrom)
+                    Toggle("Lock when held steady", isOn: $m.zoomLockAuto)
                 }
                 Section("Portrait blur") {
                     HStack {

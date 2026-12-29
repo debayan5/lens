@@ -109,6 +109,9 @@ struct ContentView: View {
             Rectangle().fill(.regularMaterial).opacity(flipCover).allowsHitTesting(false)
             if m.peakOn || m.zebraOn { AidsOverlay(a: m.aids, peak: m.peakOn, zebra: m.zebraOn) }
             if m.gridOn { GridLines().allowsHitTesting(false) }
+            if m.lockOn {
+                VStack { HStack { Spacer(); ZoomLockMap(a: m.aids) }.padding(10); Spacer() }.allowsHitTesting(false)
+            }
             if m.levelOn { LevelView(a: m.aids).allowsHitTesting(false) }
             if m.histOn {
                 VStack { HStack { HistogramView(a: m.aids).frame(width: 104, height: 52); Spacer() }.padding(10); Spacer() }
@@ -146,7 +149,7 @@ struct ContentView: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .padding(.top, 8)
                 }
-                if m.displayZoom >= 5 && (m.mode == .photo || m.mode == .moon) && !m.isFront {
+                if m.lockOn { ZoomLockBadge(a: m.aids).padding(.bottom, 8) } else if m.displayZoom >= 5 && (m.mode == .photo || m.mode == .moon) && !m.isFront {
                     HStack(spacing: 5) {
                         if m.lockOn { Image(systemName: "lock.fill").font(.system(size: 9, weight: .bold)) }
                         Circle().fill((m.shaky || m.lockHot) ? Color.orange : Color.green).frame(width: 7, height: 7)

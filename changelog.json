@@ -2,6 +2,17 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.20.1",
+      "date": "2026-12-29",
+      "changes": [
+        "Zoom Lock now works like Samsung's. At high zoom it starts free: the view is lightly steadied while you aim. Hold the phone steady for 1.5 seconds, or touch the picture, and it locks. A ring in the badge fills while you hold steady, then shows a lock.",
+        "When locked, the framing is held at the angle you chose: the picture stays put even if your hand drifts, as long as it stays inside the margin. The lock lets go by itself when you move on purpose or drift too far, with a small tap you can feel.",
+        "A small tall frame at the top right works like Samsung's zoom map. Its border turns yellow when locked, and the box inside shows where the window sits in the stabilizing margin.",
+        "Settings > Zoom Lock: Off, Standard or Strong; where it starts (5×, 8× or 10×); and a switch for locking when held steady. Touch to lock always works.",
+        "The photo is cropped to the locked framing, as before."
+      ]
+    },
+    {
       "version": "1.20.0",
       "date": "2026-12-29",
       "changes": [
