@@ -167,6 +167,10 @@ struct SettingsView: View {
                     Toggle("Focus peaking", isOn: $m.peakOn)
                     Toggle("Zebra for blown highlights", isOn: $m.zebraOn)
                 }
+                Section("Zoom Lock") {
+                    OptionRow(title: "Steady the zoomed view",
+                              options: [("Off", 0), ("Standard", 1), ("Strong", 2)], selection: $m.zoomLockLevel)
+                }
                 Section("Portrait blur") {
                     HStack {
                         Text("Low").font(.footnote)

@@ -2,6 +2,27 @@
   "app": "Lens",
   "versions": [
     {
+      "version": "1.20.0",
+      "date": "2026-12-29",
+      "changes": [
+        "Zoom Lock: from the zoom where super zoom starts (5× at least), the camera now looks at a slightly wider picture than the screen shows, and the gyroscope slides the visible window against hand shake. The zoomed view stays much steadier, and slow aiming still passes through. It also works in Moon mode.",
+        "The photo is cropped to the same stabilized window you saw, so the framing of the saved picture matches the screen. Hold-the-shutter bursts are cropped the same way.",
+        "A Zoom Lock badge with a lock icon replaces Steady/Shaky while it is on. It turns orange and says hold steadier when you shake more than the margin can absorb.",
+        "Settings > Zoom Lock: Off, Standard (20% margin) or Strong (40% margin and heavier smoothing).",
+        "Tap to focus and face boxes follow the stabilized view."
+      ]
+    },
+    {
+      "version": "1.19.1",
+      "date": "2026-12-29",
+      "changes": [
+        "Macro now starts at 2× with the focus locked on the nearest point. Tapping the screen no longer changes the focus in Macro.",
+        "Moon now starts at 5× with the focus locked at infinity, and the exposure is fixed like a real moon shot: about ISO 100 and 1/6000 s, which matches the classic f/8 to f/11, ISO 100 to 200, 1/125 to 1/250 s recipe on the iPhone's wide f/1.6 lens. Tap the screen and drag the sun slider to make it brighter or darker by up to 2 stops.",
+        "Pro moved into the more-modes popup as its own mode (PRO), with a RAW/PNG switch at the top. The PRO button on the viewfinder is gone.",
+        "Gallery: a round back arrow at the far left replaces Done, and the title now says Gallery."
+      ]
+    },
+    {
       "version": "1.19.0",
       "date": "2026-12-28",
       "changes": [

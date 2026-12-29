@@ -8,13 +8,14 @@ import CoreMotion
 import VideoToolbox
 import CoreML
 
-enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO", scan = "SCAN", starTrails = "TRAILS", astro = "ASTRO", macro = "MACRO", nightPortrait = "NIGHT PORTRAIT", moon = "MOON" }
+enum CamMode: String, CaseIterable { case photo = "PHOTO", portrait = "PORTRAIT", night = "LOW LIGHT", longExp = "LONG", video = "VIDEO", scan = "SCAN", starTrails = "TRAILS", astro = "ASTRO", macro = "MACRO", nightPortrait = "NIGHT PORTRAIT", moon = "MOON", pro = "PRO" }
 
 extension CamMode {
     // Modes tucked into the "::" popup next to the mode selector. More will be added here.
-    var isExtra: Bool { self == .longExp || self == .scan || self == .starTrails || self == .astro || self == .macro || self == .nightPortrait || self == .moon }
+    var isExtra: Bool { self == .longExp || self == .scan || self == .starTrails || self == .astro || self == .macro || self == .nightPortrait || self == .moon || self == .pro }
     static var mainModes: [CamMode] { allCases.filter { !$0.isExtra } }
-    static var extraModes: [CamMode] { [.nightPortrait, .moon, .macro, .astro, .starTrails, .longExp, .scan] }
+    static var extraModes: [CamMode] { [.pro, .nightPortrait, .moon, .macro, .astro, .starTrails, .longExp, .scan] }
+    var fixedFocus: Bool { self == .macro || self == .moon }          // focus is locked in these modes
     var backOnly: Bool { self == .macro || self == .moon || self == .nightPortrait }       // these use the back camera
     var hidesChips: Bool { self == .portrait || self == .nightPortrait || self == .macro }  // no zoom chips here
 
@@ -30,6 +31,7 @@ extension CamMode {
         case .macro: return "Macro"
         case .nightPortrait: return "Night portrait"
         case .moon: return "Moon"
+        case .pro: return "Pro"
         case .video: return "Video"
         }
     }
@@ -40,9 +42,10 @@ extension CamMode {
         case .scan: return "Scan pages: automatic edges, flattened, saved as images and a PDF"
         case .starTrails: return "Stars draw streaks. Needs a tripod. Keeps the brightest pixels of many long frames"
         case .astro: return "Night sky and very dark scenes. Needs a tripod. Stacks many long frames for clean detail"
-        case .macro: return "Close-ups, sharpened for fine detail. Focuses from about 10 cm (closer on Pro iPhones)"
+        case .macro: return "Close-ups at 2× with focus locked on the nearest point, sharpened. Hold about 10 cm away (closer on Pro iPhones)"
+        case .pro: return "Manual ISO, shutter speed, white balance and focus, with a RAW switch"
         case .nightPortrait: return "Portrait blur in the dark. Stacks frames for clean light, then blurs the background"
-        case .moon: return "Locks the exposure for the bright moon, stacks many frames and sharpens the craters"
+        case .moon: return "Starts at 5×, focus locked at infinity, exposure like f/11 ISO 100, 14 stacked frames, sharpened craters"
         default: return ""
         }
     }
@@ -56,6 +59,7 @@ extension CamMode {
         case .macro: return "plus.magnifyingglass"
         case .nightPortrait: return "moon.circle.fill"
         case .moon: return "moon.fill"
+        case .pro: return "slider.horizontal.3"
         default: return "camera"
         }
     }
@@ -146,7 +150,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var hapticsOn = true { didSet { UserDefaults.standard.set(hapticsOn, forKey: "hapticsOn") } }
     @Published var faceFocusOn = true { didSet { UserDefaults.standard.set(faceFocusOn, forKey: "faceFocusOn") } }
     @Published var lowLightHintOn = true { didSet { UserDefaults.standard.set(lowLightHintOn, forKey: "lowLightHintOn") } }
-    @Published var superZoomStart: Double = 5 { didSet { UserDefaults.standard.set(superZoomStart, forKey: "superZoomStart") } }
+    @Published var superZoomStart: Double = 5 { didSet { UserDefaults.standard.set(superZoomStart, forKey: "superZoomStart"); refreshZoomLock() } }
     @Published var videoFPS: Int = 60 { didSet { UserDefaults.standard.set(videoFPS, forKey: "videoFPS"); if mode == .video { reselect() } } }
     private var manualUntil = Date.distantPast
     private var lastFaceFocus = Date.distantPast
@@ -172,6 +176,18 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var torchOn = false { didSet { applyTorch() } }
     private var nightLong = false
     private var nightCustomExp = false
+    // 1.20: Zoom Lock
+    let lockEngine = ZoomLockEngine()
+    var previewTransform: ((CGFloat, CGSize) -> Void)?
+    private var lockScale: CGFloat = 1
+    private var lockOffset = CGSize.zero
+    @Published var lockOn = false
+    @Published var lockHot = false
+    @Published var zoomLockLevel: Int = 1 { didSet { UserDefaults.standard.set(zoomLockLevel, forKey: "zoomLockLevel"); refreshZoomLock() } }
+    private var zoomLockM: CGFloat = 1
+    private var zoomLockOff = CGSize.zero
+    private var zoomLockW: CGFloat = 0
+    private var burstLockOff = CGSize.zero
     // 1.19: pro controls, viewfinder aids, macro, night portrait, moon
     let aids = Aids()
     @Published var proOn = false { didSet { proChanged() } }
@@ -241,6 +257,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         histOn = d.object(forKey: "histOn") as? Bool ?? false
         peakOn = d.object(forKey: "peakOn") as? Bool ?? false
         zebraOn = d.object(forKey: "zebraOn") as? Bool ?? false
+        zoomLockLevel = d.object(forKey: "zoomLockLevel") as? Int ?? 1
     }
     private var lastFocusNorm = CGPoint(x: 0.5, y: 0.5)
 
@@ -310,10 +327,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             select(dw, zoom: z)
         } else if mode == .macro {
             // Pro iPhones: the ultra-wide focuses up close. Other models: the main camera, from about 10 cm.
-            if let u = ultra, u.isFocusModeSupported(.continuousAutoFocus) { macroUW = true; select(u) }
-            else if let w = wide { macroUW = false; select(w) }
+            if let u = ultra, u.isFocusModeSupported(.continuousAutoFocus) { macroUW = true; select(u, zoom: CGFloat(2.0 / factor(u))) }
+            else if let w = wide { macroUW = false; select(w, zoom: 2) }
         } else if mode == .moon, let w = wide {
-            select(w, zoom: 10)
+            select(w, zoom: 5)
         } else if let w = wide {
             select(w)
         }
@@ -325,6 +342,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let portrait = mode == .portrait || mode == .nightPortrait
         let video = mode == .video
         let macroNow = mode == .macro, moonNow = mode == .moon
+        let evNow = exposureBias
+        let lockMNow = CameraModel.lockFactor(level: zoomLockLevel, mode: mode, raw: rawMode, start: superZoomStart,
+                                              recording: recording, front: d.position == .front, target: z,
+                                              factor: factor(d), minZoom: d.minAvailableVideoZoomFactor)
         let vstab = videoStabMode()
         let mirrorNow = mirrorSelfie
         let vfps = videoFPS
@@ -383,9 +404,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 d.automaticallyAdjustsVideoHDREnabled = false
                 d.isVideoHDREnabled = false
             }
-            let dz = min(max(min(z, self.deviceCap(d)), d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor)
+            let zt = z / lockMNow                                   // Zoom Lock: look a little wider than the screen shows
+            let dz = min(max(min(zt, self.deviceCap(d)), d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor)
             d.videoZoomFactor = dz
-            let softNow = max(1, z / dz)
+            let softNow = max(1, zt / dz)
             d.setExposureTargetBias(min(max(bias, d.minExposureTargetBias), d.maxExposureTargetBias))
             if d.isAutoFocusRangeRestrictionSupported {
                 d.autoFocusRangeRestriction = macroNow ? .near : (moonNow ? .far : .none)     // macro: close focus. moon: far focus.
@@ -393,6 +415,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             if moonNow {                                                                       // meter and focus on the middle of the frame
                 if d.isFocusPointOfInterestSupported { d.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
                 if d.isExposurePointOfInterestSupported { d.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+                let e = self.moonExposure(d, ev: evNow)                                        // fixed moon exposure instead of auto
+                d.setExposureModeCustom(duration: e.0, iso: e.1, completionHandler: nil)
+            } else if d.exposureMode == .custom, d.isExposureModeSupported(.continuousAutoExposure) {
+                d.exposureMode = .continuousAutoExposure
+            }
+            if (macroNow || moonNow), d.isLockingFocusWithCustomLensPositionSupported {
+                d.setFocusModeLocked(lensPosition: macroNow ? 0.0 : 1.0, completionHandler: nil)      // macro: nearest. moon: infinity.
+            } else if !macroNow, !moonNow, d.focusMode == .locked, d.isFocusModeSupported(.continuousAutoFocus) {
+                d.focusMode = .continuousAutoFocus
             }
             d.unlockForConfiguration()
             if !self.session.isRunning { self.session.startRunning() }
@@ -401,6 +432,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 self.depthOK = portrait ? depthNow : true
                 self.fps = fpsNow
                 self.softScale = softNow
+                self.setLock(lockMNow)
                 self.updateMotionNeed()
                 self.faceRect = nil; self.eyePoint = nil; self.locked = false
                 self.applyBias()
@@ -478,8 +510,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let was = mode
         mode = m
         if m != .video && torchOn { torchOn = false }
-        if proOn && m != .photo && m != .macro { proOn = false }
-        if m == .moon { exposureBias = -1.5 } else if was == .moon { exposureBias = 0 }      // the bright moon needs less exposure
+        let wantPro = m == .pro
+        if proOn != wantPro { proOn = wantPro }
+        if m == .moon || was == .moon { exposureBias = 0 }      // the bright moon needs less exposure
         Haptic.select()
         updateMotionNeed()
         faceRect = nil; eyePoint = nil
@@ -578,17 +611,24 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     // MARK: Controls
 
-    func setZoom(_ z: CGFloat) {
+    func setZoom(_ z: CGFloat, quiet: Bool = false) {
+        let lv = zoomLockLevel, md = mode, rw = rawMode, st = superZoomStart, rec = recording, fr = isFront
         queue.async {
             guard let d = self.device else { return }
             let maxT = CGFloat(self.maxDisplayZoom / self.factor(d))          // 30x on screen, whatever the lens
             let t = min(max(z, d.minAvailableVideoZoomFactor), maxT)
-            let dz = min(t, self.deviceCap(d))                                // the camera zooms up to its own limit...
+            // Zoom Lock: the camera looks a little wider than the screen shows, the preview slides over the extra room
+            let m = CameraModel.lockFactor(level: lv, mode: md, raw: rw, start: st, recording: rec, front: fr,
+                                           target: t, factor: self.factor(d), minZoom: d.minAvailableVideoZoomFactor)
+            let tl = t / m
+            let dz = min(max(tl, d.minAvailableVideoZoomFactor), self.deviceCap(d))     // the camera zooms up to its own limit...
             try? d.lockForConfiguration()
             d.videoZoomFactor = dz
             d.unlockForConfiguration()
             DispatchQueue.main.async {
-                self.zoom = t; self.softScale = t / dz; self.flashZoom(); self.updateMotionNeed()
+                self.zoom = t; self.softScale = max(tl / dz, 1); self.setLock(m)
+                if !quiet { self.flashZoom() }
+                self.updateMotionNeed()
                 if self.recording { self.recordMaxZoom = max(self.recordMaxZoom, self.displayZoom) }
             }   // ...the viewfinder crops the rest
         }
@@ -600,14 +640,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         guard let layer = previewLayer else { return }
         let c = CGPoint(x: layer.bounds.midX, y: layer.bounds.midY)
         let s = max(softScale, 1)
-        let lp = CGPoint(x: c.x + (p.x - c.x) / s, y: c.y + (p.y - c.y) / s)     // undo the extra viewfinder crop
+        let ms = max(lockScale, 1), lo = lockOffset
+        let lp = CGPoint(x: c.x + ((p.x - c.x) / s - lo.width) / ms, y: c.y + ((p.y - c.y) / s - lo.height) / ms)     // undo the extra viewfinder crop and the Zoom Lock shift
         let dp = layer.captureDevicePointConverted(fromLayerPoint: lp)
         focusPoint = p
         lastFocusNorm = CGPoint(x: lp.x / max(layer.bounds.width, 1), y: lp.y / max(layer.bounds.height, 1))
         locked = false
         manualUntil = Date().addingTimeInterval(5)
         extendFocusBox()
-        let manualF = proOn && !focusAuto, manualE = proOn && (!isoAuto || !shutterAuto)
+        let manualF = (proOn && !focusAuto) || mode.fixedFocus, manualE = (proOn && (!isoAuto || !shutterAuto)) || mode == .moon
         queue.async {
             guard let d = self.device else { return }
             try? d.lockForConfiguration()
@@ -628,21 +669,27 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     func applyBias() {
-        let b = exposureBias
+        let b = exposureBias, moon = mode == .moon
         queue.async {
             guard let d = self.device else { return }
             try? d.lockForConfiguration()
-            d.setExposureTargetBias(min(max(b + (self.rawMode ? -1 : 0), d.minExposureTargetBias), d.maxExposureTargetBias))
+            if moon {                                                  // moon: the sun slider moves the fixed shutter speed
+                let e = self.moonExposure(d, ev: b)
+                d.setExposureModeCustom(duration: e.0, iso: e.1, completionHandler: nil)
+            } else {
+                d.setExposureTargetBias(min(max(b + (self.rawMode ? -1 : 0), d.minExposureTargetBias), d.maxExposureTargetBias))
+            }
             d.unlockForConfiguration()
         }
     }
 
     func lockAEAF() {
+        let moon = mode == .moon
         queue.async {
             guard let d = self.device else { return }
             try? d.lockForConfiguration()
             if d.isFocusModeSupported(.locked) { d.focusMode = .locked }
-            if d.isExposureModeSupported(.locked) { d.exposureMode = .locked }
+            if !moon, d.isExposureModeSupported(.locked) { d.exposureMode = .locked }
             d.unlockForConfiguration()
         }
         locked = true
@@ -651,11 +698,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     func unlockAEAF() {
+        let fixed = mode.fixedFocus, moon = mode == .moon
         queue.async {
             guard let d = self.device else { return }
             try? d.lockForConfiguration()
-            if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
-            if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+            if !fixed, d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+            if !moon, d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
             d.unlockForConfiguration()
         }
         locked = false
@@ -665,7 +713,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     // Focus on a point without showing the tap box (used for faces and eyes)
     func focusDevice(atLayerPoint lp: CGPoint) {
         guard let layer = previewLayer else { return }
-        if proOn && (!focusAuto || !isoAuto || !shutterAuto) { return }
+        if (proOn && (!focusAuto || !isoAuto || !shutterAuto)) || mode.fixedFocus { return }
         let dp = layer.captureDevicePointConverted(fromLayerPoint: lp)
         queue.async {
             guard let d = self.device else { return }
@@ -786,7 +834,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         if mode == .astro { startTripodStack(trails: false); return }
         if mode == .starTrails { startTripodStack(trails: true); return }
         if mode == .nightPortrait { startNightPortrait(); return }
-        let raw = rawMode && mode == .photo, fl = flash, m = mode
+        let raw = rawMode && (mode == .photo || mode == .pro), fl = flash, m = mode
         let screen = isFront && needsFlash()
         let apple = captureApple
         let mirrorSel = mirrorSelfie
@@ -868,7 +916,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             case .night, .longExp, .starTrails, .astro, .nightPortrait: self.nightStep(photo, pb)
             case .portrait, .video, .scan, .moon: break
             case .macro: self.savePNG(self.mirror(self.macroSharpen(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo)))))
-            case .photo: self.savePNG(self.mirror(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo))))
+            case .photo, .pro: self.savePNG(self.mirror(CIImage(cvPixelBuffer: pb).oriented(forExifOrientation: self.orient(photo))))
             }
         }
     }
@@ -927,6 +975,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                     self.aids.tilt = t; self.aids.flat = flat; self.aids.gx = g.x; self.aids.gy = g.y
                 }
             }
+            if self.lockEngine.active {                          // Zoom Lock: slide the viewfinder window against hand shake
+                let o = self.lockEngine.update(rate: dm.rotationRate, at: dm.timestamp)
+                self.lockOffset = o
+                self.previewTransform?(self.lockScale, o)
+                let hot = self.lockEngine.load > 0.85
+                if hot != self.lockHot { self.lockHot = hot }
+            }
             let k = self.steadyScale()
             let s = self.shaky ? self.gyroNow > 0.05 * k : self.gyroNow > 0.07 * k
             if self.monitorGyro && s != self.shaky { self.shaky = s }
@@ -936,7 +991,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     // Keep the gyroscope running only while something needs it
     func updateMotionNeed() {
         monitorGyro = displayZoom >= 5 && (mode == .photo || mode == .moon) && !isFront
-        let need = monitorGyro || waiting || zoomBurstOn || mode == .night || mode == .nightPortrait || levelOn
+        let need = monitorGyro || waiting || zoomBurstOn || mode == .night || mode == .nightPortrait || levelOn || lockEngine.active
         if need { startMotion() }
         else if motionOn { motion.stopDeviceMotionUpdates(); motionOn = false }
         if !monitorGyro && shaky { shaky = false }
@@ -1294,12 +1349,14 @@ extension CameraModel: AVCaptureMetadataOutputObjectsDelegate {
             if faceRect != nil { faceRect = nil; eyePoint = nil }
             return
         }
-        let s = max(softScale, 1)
+        let s = max(softScale, 1), ms = max(lockScale, 1), lo = lockOffset
         let c = CGPoint(x: layer.bounds.midX, y: layer.bounds.midY)
-        func shown(_ p: CGPoint) -> CGPoint { CGPoint(x: c.x + (p.x - c.x) * s, y: c.y + (p.y - c.y) * s) }
+        func shown(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: c.x + ((p.x - c.x) * ms + lo.width) * s, y: c.y + ((p.y - c.y) * ms + lo.height) * s)
+        }
         let eye = CGPoint(x: f.bounds.midX, y: f.bounds.minY + f.bounds.height * 0.38)
         let tl = shown(CGPoint(x: f.bounds.minX, y: f.bounds.minY))
-        faceRect = CGRect(x: tl.x, y: tl.y, width: f.bounds.width * s, height: f.bounds.height * s)
+        faceRect = CGRect(x: tl.x, y: tl.y, width: f.bounds.width * s * ms, height: f.bounds.height * s * ms)
         eyePoint = shown(eye)
         if Date() > manualUntil, !locked, Date().timeIntervalSince(lastFaceFocus) > 0.6 {
             lastFaceFocus = Date()
@@ -1393,6 +1450,9 @@ extension CameraModel {
         zoomFrames = zoomTotal >= 15 ? 12 : (zoomTotal >= 6 ? 9 : 6)
         zoomMoon = mode == .moon
         if zoomMoon { zoomFrames = 14 }
+        zoomLockM = lockScale
+        zoomLockW = previewLayer?.bounds.width ?? 0
+        zoomLockOff = .zero
         busy = true; progress = 0
         zoomBurstOn = true
         processing = true
@@ -1413,6 +1473,7 @@ extension CameraModel {
             if let flat = flatten(f, f.extent) {
                 nightRef = flat; nightAcc = flat; nightO = orient(photo)
                 zoomBest = sharp; zoomWSum = w
+                zoomLockOff = lockEngine.sample(at: photo.timestamp.seconds)
             }
         } else if let ref = nightRef, let acc = nightAcc, sharp >= zoomBest * 0.55, gyroNow < 0.25 * steadyScale() {   // frames shot while the phone moved are dropped   // blurry frames are dropped
             zoomBest = max(zoomBest, sharp)
@@ -1472,12 +1533,8 @@ extension CameraModel {
         us.inputImage = img; us.radius = 2.0; us.intensity = 0.7
         img = us.outputImage ?? img
         if zoomMoon { img = moonEnhance(img) }
-        // the part of the frame the viewfinder showed beyond the camera's own zoom limit
-        if soft > 1.01 {
-            let e = img.extent
-            let w = e.width / soft, h = e.height / soft
-            img = img.cropped(to: CGRect(x: e.midX - w / 2, y: e.midY - h / 2, width: w, height: h).integral)
-        }
+        // the part of the frame the viewfinder showed: beyond the camera's own zoom limit, inside the Zoom Lock margin
+        img = lockCrop(img, soft: soft, m: zoomLockM, off: zoomLockOff, viewW: zoomLockW, orientation: o)
         img = img.transformed(by: CGAffineTransform(translationX: -img.extent.minX, y: -img.extent.minY))
         Task {
             let out = await self.reconstruct(img, total: total)
@@ -1950,6 +2007,7 @@ extension CameraModel {
         captureApple = false
         busy = true; progress = 0
         burstOn = true; burstCount = 0; burstBest = nil; burstBestScore = 0
+        zoomLockM = lockScale; zoomLockW = previewLayer?.bounds.width ?? 0; burstLockOff = .zero
         Haptic.impact(.medium)
         Sounds.shared.shutter()
         proc.async { self.nightGrab() }
@@ -1960,6 +2018,7 @@ extension CameraModel {
         let s = sharpness(f)
         if burstBest == nil || s > burstBestScore, let flat = flatten(f, f.extent) {   // keep a private copy of the sharpest frame
             burstBest = flat; burstBestScore = s; burstO = orient(photo)
+            burstLockOff = lockEngine.sample(at: photo.timestamp.seconds)
         }
         burstCount += 1
         let p = Double(burstCount) / Double(burstFrames)
@@ -1969,7 +2028,11 @@ extension CameraModel {
 
     fileprivate func burstFinish() {
         burstOn = false
-        if let best = burstBest { savePNG(mirror(best.oriented(forExifOrientation: burstO))) }
+        if var best = burstBest {
+            best = lockCrop(best, soft: 1, m: zoomLockM, off: burstLockOff, viewW: zoomLockW, orientation: burstO)
+            best = best.transformed(by: CGAffineTransform(translationX: -best.extent.minX, y: -best.extent.minY))
+            savePNG(mirror(best.oriented(forExifOrientation: burstO)))
+        }
         burstBest = nil
         DispatchQueue.main.async { self.busy = false; self.progress = 0 }
     }
@@ -2420,5 +2483,91 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
             if wantP { self.aids.peaks = peaks }
             if wantZ { self.aids.zebra = zebra }
         }
+    }
+}
+
+extension CameraModel {
+    // Moon exposure. The classic recipe is f/8 to f/11, ISO 100 to 200, 1/125 to 1/250 s. An iPhone lens has a fixed
+    // aperture (f/1.6 on the iPhone 13 main camera), which lets in 25 to 47 times more light than f/8 to f/11, so the same
+    // brightness needs a much shorter shutter: about 1/3000 to 1/12000 s at ISO 100. We start in the middle, 1/6000 s.
+    // The sun slider moves it up or down by up to 2 stops.
+    fileprivate func moonExposure(_ d: AVCaptureDevice, ev: Float) -> (CMTime, Float) {
+        let f = d.activeFormat
+        let iso = min(max(100, f.minISO), f.maxISO)
+        let wanted = (1.0 / 6000.0) * pow(2.0, Double(ev)) * Double(100 / iso)
+        let lo = f.minExposureDuration.seconds, hi = min(f.maxExposureDuration.seconds, 1.0 / 60)
+        let dur = min(max(wanted, lo), hi)
+        return (CMTimeMakeWithSeconds(dur, preferredTimescale: 1_000_000), iso)
+    }
+}
+
+
+// MARK: Zoom Lock
+
+extension CameraModel {
+    // How much wider than the screen the camera looks while Zoom Lock is on (1 = off).
+    // It is on exactly where super zoom takes the photo, so every photo can be cropped to what the screen showed.
+    static func lockFactor(level: Int, mode: CamMode, raw: Bool, start: Double, recording: Bool, front: Bool,
+                           target: CGFloat, factor: Double, minZoom: CGFloat) -> CGFloat {
+        guard level > 0, !front, !recording else { return 1 }
+        guard mode == .moon || (mode == .photo && !raw) else { return 1 }
+        let from = mode == .moon ? 5.0 : max(start, 5)
+        guard Double(target) * factor >= from else { return 1 }
+        let m: CGFloat = level == 2 ? 1.4 : 1.2
+        return min(m, max(1, target / max(minZoom, 1)))
+    }
+
+    func refreshZoomLock() {
+        if current != nil { setZoom(zoom, quiet: true) }
+    }
+
+    fileprivate func setLock(_ m: CGFloat) {
+        lockScale = m
+        let on = m > 1.001
+        if lockOn != on { lockOn = on }
+        lockEngine.active = on
+        lockEngine.margin = m
+        lockEngine.tau = zoomLockLevel == 2 ? 0.6 : 0.45
+        if !on {
+            lockEngine.reset()
+            lockOffset = .zero
+            if lockHot { lockHot = false }
+        }
+        refreshLockGeometry()
+        previewTransform?(m, lockOffset)
+        updateMotionNeed()
+    }
+
+    // Screen points per radian at the zoom on screen, from the camera's field of view
+    fileprivate func refreshLockGeometry() {
+        guard let d = current else { return }
+        let fov = Double(d.activeFormat.videoFieldOfView) * Double.pi / 180      // along the long side of the sensor
+        let pw = previewLayer?.bounds.width ?? 0
+        let w = pw > 1 ? pw : 390
+        lockEngine.viewW = w
+        lockEngine.softScale = softScale
+        lockEngine.focalPts = CGFloat(Double(w) / 2 * Double(max(zoom, 1)) / (0.75 * tan(fov / 2)))     // portrait width = short side
+    }
+
+    // Crop a captured frame to the window the viewfinder showed: the zoom beyond the camera's limit, the Zoom Lock
+    // margin, and the stabilizing shift that was in force when the photo was taken.
+    fileprivate func lockCrop(_ img: CIImage, soft: CGFloat, m: CGFloat, off: CGSize, viewW: CGFloat, orientation o: Int32) -> CIImage {
+        let crop = soft * m
+        guard crop > 1.01 else { return img }
+        let e = img.extent
+        let w = e.width / crop, h = e.height / crop
+        var cx = e.midX, cy = e.midY
+        if m > 1.01, viewW > 0 {
+            let oRaw = CGImagePropertyOrientation(rawValue: UInt32(o)) ?? .right
+            let t = img.orientationTransform(for: oRaw).inverted()
+            let upW = (o >= 5 && o <= 8) ? e.height : e.width            // width of the upright picture in pixels
+            let k = upW / (m * viewW)                                    // pixels per point
+            let up = CGPoint(x: -off.width * k, y: off.height * k)       // the window moves against the preview shift (CIImage y points up)
+            cx += up.x * t.a + up.y * t.c
+            cy += up.x * t.b + up.y * t.d
+        }
+        let x = min(max(cx - w / 2, e.minX), e.maxX - w)
+        let y = min(max(cy - h / 2, e.minY), e.maxY - h)
+        return img.cropped(to: CGRect(x: x, y: y, width: w, height: h).integral)
     }
 }

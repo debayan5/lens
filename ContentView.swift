@@ -15,6 +15,9 @@ struct Preview: UIViewRepresentable {
         v.pv.session = model.session
         v.pv.videoGravity = .resizeAspectFill
         model.previewLayer = v.pv
+        model.previewTransform = { [weak v] m, o in            // Zoom Lock: scale and slide the preview inside the viewfinder
+            v?.transform = (m == 1 && o == .zero) ? .identity : CGAffineTransform(a: m, b: 0, c: 0, d: m, tx: o.width, ty: o.height)
+        }
         if #available(iOS 17.2, *) {          // volume buttons (and Camera Control) take the photo
             let m = model
             let i = AVCaptureEventInteraction { [weak m] event in
@@ -111,9 +114,6 @@ struct ContentView: View {
                 VStack { HStack { HistogramView(a: m.aids).frame(width: 104, height: 52); Spacer() }.padding(10); Spacer() }
                     .allowsHitTesting(false)
             }
-            if m.mode == .photo || m.mode == .macro {
-                VStack { HStack { Spacer(); pill("PRO", on: m.proOn) { m.proOn.toggle() } }.padding(10); Spacer() }
-            }
             if let r = m.faceRect, m.faceFocusOn, m.mode != .video {
                 RoundedRectangle(cornerRadius: 6).stroke(accent.opacity(0.85), lineWidth: 1.5)
                     .frame(width: r.width, height: r.height).position(x: r.midX, y: r.midY).allowsHitTesting(false)
@@ -148,8 +148,10 @@ struct ContentView: View {
                 }
                 if m.displayZoom >= 5 && (m.mode == .photo || m.mode == .moon) && !m.isFront {
                     HStack(spacing: 5) {
-                        Circle().fill(m.shaky ? Color.orange : Color.green).frame(width: 7, height: 7)
-                        Text(m.shaky ? "Shaky" : "Steady").font(.system(size: 11, weight: .semibold))
+                        if m.lockOn { Image(systemName: "lock.fill").font(.system(size: 9, weight: .bold)) }
+                        Circle().fill((m.shaky || m.lockHot) ? Color.orange : Color.green).frame(width: 7, height: 7)
+                        Text(m.lockOn ? (m.lockHot ? "Zoom Lock · hold steadier" : (m.shaky ? "Zoom Lock · shaky" : "Zoom Lock")) : (m.shaky ? "Shaky" : "Steady"))
+                            .font(.system(size: 11, weight: .semibold))
                     }
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(.ultraThinMaterial, in: Capsule())
@@ -168,12 +170,12 @@ struct ContentView: View {
                     badge("Use a tripod: \(m.tripodFrames) frames, about \(tripodETA)").padding(.bottom, 8)
                 }
                 if m.mode == .macro && !m.busy {
-                    badge(m.macroUW ? "Move in close: focuses from about 2 cm" : "Hold about 10 to 15 cm away, pinch to crop in").padding(.bottom, 8)
+                    badge(m.macroUW ? "Focus locked on the nearest point: move in to about 2 cm" : "Focus locked on the nearest point: hold about 10 cm away").padding(.bottom, 8)
                 }
-                if m.mode == .moon && !m.busy { badge("Aim at the moon. A tripod or a steady rest helps").padding(.bottom, 8) }
+                if m.mode == .moon && !m.busy { badge("Focus locked at infinity. Tap to change brightness").padding(.bottom, 8) }
                 if m.mode == .nightPortrait && !m.busy { badge("Keep the phone and your subject still").padding(.bottom, 8) }
                 if (m.mode == .portrait || m.mode == .nightPortrait) && !m.depthOK { badge("No depth on \(m.current?.localizedName ?? "this lens")").padding(.bottom, 8) }
-                if m.proOn && (m.mode == .photo || m.mode == .macro) { ProPanel(m: m).padding(.horizontal, 10).padding(.bottom, 6) }
+                if m.mode == .pro { ProPanel(m: m).padding(.horizontal, 10).padding(.bottom, 6) }
                 lensChips.padding(.bottom, 10)
             }
         }
@@ -249,6 +251,7 @@ struct ContentView: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
+                if m.mode == .pro { pill(m.rawMode ? "RAW" : "PNG", on: m.rawMode) { m.toggleRaw() } }
                 if m.mode == .photo {
                     pill(m.rawMode ? "RAW" : (m.appleProc ? "HEIC" : "PNG"), on: m.rawMode) { m.toggleRaw() }
                     pill("APPLE", on: m.appleProc) { m.toggleApple() }

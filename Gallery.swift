@@ -141,8 +141,15 @@ struct GalleryView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
-                HStack(spacing: 18) {
-                    Text("Lens").font(.title2.bold())
+                HStack(spacing: 14) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold)).foregroundColor(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Color.white.opacity(0.16)))
+                    }
+                    .buttonStyle(PressStyle())
+                    Text("Gallery").font(.title2.bold())
                     Spacer()
                     if !lib.assets.isEmpty {
                         Button(selecting ? "Cancel" : "Select") {
@@ -151,7 +158,6 @@ struct GalleryView: View {
                         }
                         .foregroundColor(.yellow)
                     }
-                    Button("Done") { dismiss() }.foregroundColor(.yellow)
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
 
